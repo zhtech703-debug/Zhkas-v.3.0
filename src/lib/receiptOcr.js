@@ -8,6 +8,11 @@ const OCR_CACHE_DB = 'keyval-store';
 const OCR_CACHE_STORE = 'keyval';
 const TRAINED_DATA_MIN_BYTES = 100 * 1024;
 const OCR_LANGS = ['ind', 'eng'];
+const OCR_CORE = 'tesseract-core-lstm.wasm.js';
+const INIT_SLOW = 'OCR lama menyiapkan engine. Coba ulang.';
+const READ_SLOW = 'OCR terlalu lama. Coba foto lebih jelas/terang.';
+const MAX_IMAGE_DIM = 1800;
+const RETRY_IMAGE_DIM = 1100;
 
 export function trainedDataCacheKey(lang) {
   return `./${lang}.traineddata`;
@@ -27,16 +32,46 @@ export function isUsableTrainedData(bytes) {
   return !gzipMagic;
 }
 
+/**
+ * Piksel RGBA -> PGM grayscale (P5). Leptonica membaca PGM dengan parser
+ * sederhana tanpa libjpeg/libpng, jadi foto tidak lagi melewati decoder WASM
+ * yang memanggil longjmp dan berujung `RuntimeError: Aborted(-1)` di WebView
+ * Android (biasanya karena gambar besar atau memori terbatas).
+ */
+export function grayscalePgm({ data, width, height }) {
+  const header = `P5\n${width} ${height}\n255\n`;
+  const out = new Uint8Array(header.length + width * height);
+  for (let i = 0; i < header.length; i += 1) out[i] = header.charCodeAt(i);
+  for (let source = 0, target = header.length; source < data.length; source += 4, target += 1) {
+    const gray = data[source] * 0.299 + data[source + 1] * 0.587 + data[source + 2] * 0.114;
+    // Sedikit kontras supaya teks tipis di struk tetap terbaca.
+    const contrast = Math.min(255, Math.max(0, (gray - 128) * 1.2 + 128));
+    out[target] = Math.round(contrast);
+  }
+  return out;
+}
+
 /** Pesan untuk aset yang tidak bisa dibaca: sebut berkas dan penyebabnya. */
 export function ocrAssetError(lang, detail) {
   return `Aset OCR (${lang}.traineddata) bermasalah: ${detail}. Pasang ulang APK terbaru.`;
 }
 
+/** Foto yang tidak bisa dibuka di perangkat ini. */
+export function ocrImageError(detail) {
+  return `Foto tidak bisa dibuka (${detail}). Simpan ulang sebagai JPG/PNG lalu coba lagi.`;
+}
+
 /** Ubah kegagalan mentah jadi pesan yang bisa ditindaklanjuti pengguna. */
-export function ocrFailureMessage(err, lang = 'ind+eng') {
+export function ocrFailureMessage(err, lang = 'ind+eng', stage = '') {
   const raw = String(err?.message ?? err ?? '').trim();
   if (/network error while fetching|failed to fetch|404/i.test(raw)) {
     return `Aset OCR (${lang}) tidak bisa dibuka aplikasi. ${raw}. Pasang ulang APK terbaru.`;
+  }
+  if (/Aborted|RuntimeError|out of memory|WebAssembly/i.test(raw)) {
+    if (stage === 'init') {
+      return `Engine OCR gagal disiapkan di HP ini (memori WebView terbatas). Tutup aplikasi lain lalu ulangi. (${raw})`;
+    }
+    return `Engine OCR berhenti saat membaca foto (foto terlalu besar/berat). Coba foto lebih kecil atau lebih terang. (${raw})`;
   }
   if (raw) return raw;
   return 'Gagal membaca struk.';
@@ -45,6 +80,12 @@ export function ocrFailureMessage(err, lang = 'ind+eng') {
 function assetError(lang, detail) {
   const error = new Error(ocrAssetError(lang, detail));
   error.code = 'OCR_ASSET';
+  return error;
+}
+
+function imageError(detail) {
+  const error = new Error(ocrImageError(detail));
+  error.code = 'OCR_IMAGE';
   return error;
 }
 
@@ -132,8 +173,39 @@ function clearWorkerCache() {
   }
 }
 
-async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-core-lstm.wasm.js') {
-  if (workerPromise && workerLang === lang && workerCore === coreName) return workerPromise;
+/**
+ * Versi async dari `clearWorkerCache`: tunggu worker benar-benar berhenti
+ * sebelum membuat worker baru, supaya dua mesin WASM tidak hidup bersamaan
+ * di HP dengan memori sempit.
+ */
+async function disposeWorker() {
+  const pending = workerPromise;
+  workerPromise = null;
+  workerLang = '';
+  workerCore = '';
+  if (!pending) return;
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), 1500);
+  });
+  try {
+    const worker = await Promise.race([pending, timeout]);
+    if (worker) {
+      worker.terminate?.();
+    } else {
+      // Inisialisasi masih menggantung; bereskan begitu selesai agar tidak bocor.
+      Promise.resolve(pending)
+        .then((late) => late?.terminate?.())
+        .catch(() => {});
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getWorker(onProgress, lang = 'ind+eng') {
+  if (workerPromise && workerLang === lang && workerCore === OCR_CORE) return workerPromise;
   if (workerPromise) clearWorkerCache();
   const root = assetRoot();
   workerPromise = (async () => {
@@ -154,7 +226,7 @@ async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-cor
     initFailure.catch(() => {});
     const created = createWorker(lang, 1, {
       workerPath: `${root}tesseract/worker.min.js`,
-      corePath: `${root}tesseract/${coreName}`,
+      corePath: `${root}tesseract/${OCR_CORE}`,
       // Uncompressed .traineddata: Android packaging auto-gunzips *.gz assets
       // (and strips the .gz suffix), which breaks OCR only in the APK. Raw files
       // work identically on web and Android.
@@ -179,7 +251,7 @@ async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-cor
     created.catch(() => {});
     const worker = await Promise.race([created, initFailure]);
     workerLang = lang;
-    workerCore = coreName;
+    workerCore = OCR_CORE;
     return worker;
   })().catch((err) => {
     workerPromise = null;
@@ -198,95 +270,136 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function preprocessImage(file) {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const maxDim = 1800;
-    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-    const w = Math.max(1, Math.round(bitmap.width * scale));
-    const h = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return file;
-    ctx.drawImage(bitmap, 0, 0, w, h);
-    const img = ctx.getImageData(0, 0, w, h);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const g = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-      const c = Math.min(255, Math.max(0, (g - 128) * 1.2 + 128));
-      d[i] = d[i + 1] = d[i + 2] = c;
-    }
-    ctx.putImageData(img, 0, 0);
-    bitmap.close?.();
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
-    return blob || file;
-  } catch {
-    return file;
+/**
+ * Buka foto sekali, lalu pakai ulang untuk percobaan berikutnya. Kalau format
+ * tidak dikenali perangkat, berhenti dengan pesan jelas — jangan pernah
+ * melewatkan file mentah ke mesin OCR.
+ */
+async function decodeReceiptImage(file) {
+  if (file && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          close: () => bitmap.close?.(),
+        };
+      }
+      bitmap.close?.();
+    } catch {}
   }
+
+  let url = '';
+  try {
+    url = URL.createObjectURL(file);
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('gagal dimuat'));
+      element.src = url;
+    });
+    if (!(image.naturalWidth > 0) || !(image.naturalHeight > 0)) {
+      throw new Error('ukuran kosong');
+    }
+    return {
+      source: image,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      close: () => URL.revokeObjectURL(url),
+    };
+  } catch {
+    if (url) URL.revokeObjectURL(url);
+    throw imageError('format tidak dikenali');
+  }
+}
+
+/** Gambar ulang foto ke ukuran kerja lalu ubah jadi PGM abu-abu. */
+function imageToPgm(decoded, maxDim) {
+  const { source, width, height } = decoded;
+  const scale = Math.min(1, maxDim / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw imageError('kanvas tidak tersedia');
+  ctx.drawImage(source, 0, 0, w, h);
+  const { data } = ctx.getImageData(0, 0, w, h);
+  return grayscalePgm({ data, width: w, height: h });
 }
 
 export async function recognizeReceipt(file, onProgress) {
   onProgress?.('Menyiapkan gambar...');
-  const input = await preprocessImage(file);
+  const decoded = await decodeReceiptImage(file);
   let lastErr;
-  // Prefer non-SIMD core for widest Android WebView compatibility; SIMD as fallback/alt.
-  const cores = ['tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js'];
-  for (const coreName of cores) {
-    try {
-      const worker = await withTimeout(
-        getWorker(onProgress, 'ind+eng', coreName),
-        60000,
-        'OCR lama menyiapkan engine. Coba ulang.',
-      );
-      onProgress?.('Membaca teks struk...');
-      let { data } = await withTimeout(
-        worker.recognize(input),
-        90000,
-        'OCR terlalu lama. Coba foto lebih jelas/terang.',
-      );
-      const text = String(data?.text || '');
-      const parsed = parseReceiptText(text);
-      // Struk tertentu gagal total dengan data Indonesia. Data `eng` sudah ikut
-      // dimuat bersama `ind`, jadi engine bisa dipakai ulang tanpa muat ulang.
-      if (!parsed.amount && !parsed.name && text.trim().length < 8) {
-        try {
-          await withTimeout(worker.reinitialize('eng'), 30000, 'OCR lama menyiapkan engine. Coba ulang.');
-          ({ data } = await withTimeout(
-            worker.recognize(input),
-            90000,
-            'OCR terlalu lama. Coba foto lebih jelas/terang.',
-          ));
-          const retryText = String(data?.text || '');
-          const retryParsed = parseReceiptText(retryText);
-          // Engine kini hanya memuat `eng`; buang agar scan berikutnya memakai ind+eng.
-          clearWorkerCache();
-          if (
-            retryParsed.amount ||
-            retryParsed.name ||
-            retryText.trim().length > text.trim().length
-          ) {
-            return { text: retryText, parsed: retryParsed };
+  let lastStage = 'init';
+  try {
+    // Percobaan 1 pakai resolusi penuh. Kalau gagal saat membaca (bukan saat
+    // menyiapkan engine), ulangi dengan gambar lebih kecil. Kalau gagal saat
+    // menyiapkan engine, lompat ke satu bahasa saja agar memori lebih ringan.
+    let queue = [
+      { lang: 'ind+eng', maxDim: MAX_IMAGE_DIM },
+      { lang: 'ind+eng', maxDim: RETRY_IMAGE_DIM },
+    ];
+    const lightPlan = { lang: 'ind', maxDim: RETRY_IMAGE_DIM };
+    let usedLight = false;
+
+    while (queue.length > 0) {
+      const plan = queue.shift();
+      let stage = 'init';
+      try {
+        const pgm = imageToPgm(decoded, plan.maxDim);
+        const worker = await withTimeout(getWorker(onProgress, plan.lang), 60000, INIT_SLOW);
+        stage = 'read';
+        onProgress?.('Membaca teks struk...');
+        const { data } = await withTimeout(worker.recognize(pgm), 90000, READ_SLOW);
+        const text = String(data?.text || '');
+        const parsed = parseReceiptText(text);
+
+        // Struk tertentu gagal total dengan data Indonesia. Data `eng` sudah ikut
+        // dimuat bersama `ind`, jadi engine bisa dipakai ulang tanpa muat ulang.
+        if (!parsed.amount && !parsed.name && text.trim().length < 8) {
+          try {
+            await withTimeout(worker.reinitialize('eng'), 45000, INIT_SLOW);
+            const retry = await withTimeout(worker.recognize(pgm), 90000, READ_SLOW);
+            const retryText = String(retry.data?.text || '');
+            const retryParsed = parseReceiptText(retryText);
+            // Engine kini hanya memuat `eng`; buang agar scan berikutnya memakai ind+eng.
+            await disposeWorker();
+            if (
+              retryParsed.amount ||
+              retryParsed.name ||
+              retryText.trim().length > text.trim().length
+            ) {
+              return { text: retryText, parsed: retryParsed };
+            }
+          } catch (error) {
+            clearWorkerCache();
+            console.warn('OCR fallback eng gagal', error);
           }
-        } catch (error) {
-          clearWorkerCache();
-          console.warn('OCR fallback eng gagal', error);
+        }
+        return { text, parsed };
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        lastStage = stage;
+        await disposeWorker();
+        console.warn('OCR attempt failed', { plan, stage }, err);
+        if (lastErr.code === 'OCR_ASSET' || lastErr.code === 'OCR_IMAGE') throw lastErr;
+        // Timeout tidak akan membaik dengan mengulang core yang sama.
+        if (/lama menyiapkan engine|terlalu lama/i.test(lastErr.message || '')) break;
+        if (stage === 'init' && !usedLight) {
+          usedLight = true;
+          queue = [lightPlan];
         }
       }
-      return { text, parsed };
-    } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err));
-      // reset worker so next attempt can recreate (do NOT await a hanging workerPromise)
-      clearWorkerCache();
-      console.warn('OCR attempt failed', { coreName }, err);
-      // Aset yang hilang/rusak tidak bisa diperbaiki dengan ganti core.
-      if (lastErr.code === 'OCR_ASSET') throw lastErr;
-      // Inisialisasi atau pembacaan yang kehabisan waktu: jangan ulang core lain.
-      if (/lama menyiapkan engine|terlalu lama/i.test(lastErr.message || '')) break;
     }
+  } finally {
+    decoded.close?.();
   }
-  throw new Error(ocrFailureMessage(lastErr, 'ind+eng'));
+  throw new Error(ocrFailureMessage(lastErr, 'ind+eng', lastStage));
 }
 
 function normalizeNumber(raw) {

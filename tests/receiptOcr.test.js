@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  grayscalePgm,
   isUsableTrainedData,
   ocrAssetError,
   ocrFailureMessage,
+  ocrImageError,
   trainedDataCacheKey,
 } from "../src/lib/receiptOcr.js";
 
@@ -79,4 +81,45 @@ test("language data is validated and cached before the worker starts", () => {
   assert.ok(preload > 0, "preload loop exists");
   assert.ok(create > preload, "preload runs before createWorker");
   assert.match(src, /cacheTrainedData\(lang,\s*bytes\)/);
+});
+
+// Decoder WASM (libjpeg/libpng) memakai longjmp yang tidak didukung build
+// tesseract-core, sehingga gambar yang gagal di-decode berujung
+// `RuntimeError: Aborted(-1)`. Dengan PGM, Leptonica membaca piksel langsung.
+test("pixels are sent as grayscale PGM, not a JPEG to decode inside wasm", () => {
+  const data = new Uint8ClampedArray([
+    255, 255, 255, 255,
+    0, 0, 0, 255,
+    128, 128, 128, 255,
+  ]);
+  const pgm = grayscalePgm({ data, width: 3, height: 1 });
+  const header = "P5\n3 1\n255\n";
+
+  assert.equal(pgm.length, header.length + 3);
+  assert.equal(String.fromCharCode(...pgm.slice(0, header.length)), header);
+  assert.deepEqual([...pgm.slice(header.length)], [255, 0, 128]);
+});
+
+test("recognize() receives the PGM buffer and never the raw file", () => {
+  const src = readFileSync("src/lib/receiptOcr.js", "utf8");
+  assert.match(src, /worker\.recognize\(pgm\)/);
+  assert.match(src, /grayscalePgm\(\{ data, width: w, height: h \}\)/);
+  assert.doesNotMatch(src, /canvas\.toBlob/);
+  assert.doesNotMatch(src, /return file;/);
+});
+
+test("wasm aborts get a memory hint plus the original cause", () => {
+  const raw = new Error("RuntimeError: Aborted(-1). Build with -sASSERTIONS for more info.");
+  const reading = ocrFailureMessage(raw, "ind+eng", "read");
+  assert.match(reading, /foto terlalu besar\/berat/);
+  assert.match(reading, /Aborted\(-1\)/);
+
+  const starting = ocrFailureMessage(raw, "ind+eng", "init");
+  assert.match(starting, /gagal disiapkan di HP ini/);
+  assert.match(starting, /Aborted\(-1\)/);
+});
+
+test("unreadable photos fail fast with a save-as-JPG hint", () => {
+  const message = ocrImageError("format tidak dikenali");
+  assert.match(message, /Simpan ulang sebagai JPG\/PNG/);
 });
