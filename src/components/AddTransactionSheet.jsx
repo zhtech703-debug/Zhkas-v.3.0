@@ -184,17 +184,17 @@ export default function AddTransactionSheet({
     };
   }, [open, onClose]);
 
-  async function handleScanFile(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+  // `source` bisa File dari <input> atau data URL base64 dari picker native.
+  async function runScan(source) {
     setScanning(true);
     setScanStatus("Membaca foto struk...");
     setError("");
     setDebtRoute(null);
     try {
       const { recognizeReceipt } = await import("../lib/receiptOcr");
-      const { parsed } = await recognizeReceipt(file, (msg) => setScanStatus(`Membaca foto struk... ${msg}`));
+      const { parsed } = await recognizeReceipt(source, (msg) =>
+        setScanStatus(`Membaca foto struk... ${msg}`),
+      );
       let filled = 0;
       let futureDate = false;
       if (parsed.amount > 0) { setAmountDigits(String(parsed.amount)); filled++; }
@@ -233,6 +233,43 @@ export default function AddTransactionSheet({
       setError(msg ? `Gagal membaca foto struk. ${msg}` : `Gagal membaca foto struk. ${hint}`);
     } finally {
       setScanning(false);
+    }
+  }
+
+  async function handleScanFile(event) {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      await runScan(file);
+    } finally {
+      // Baru kosongkan setelah file selesai dipakai. Di WebView Android,
+      // mengosongkan input lebih awal bisa membuang data foto yang dipilih.
+      input.value = "";
+    }
+  }
+
+  async function handleScanClick() {
+    const { isNativeApp, isPickerCancel, pickPhotoDataUrl } = await import(
+      "../lib/photoInput"
+    );
+
+    if (!(await isNativeApp())) {
+      fileRef.current?.click();
+      return;
+    }
+
+    // Picker native mengirim base64 lewat bridge, jadi WebView tidak perlu
+    // membaca file galeri (jalur yang gagal dengan NotReadableError).
+    try {
+      const dataUrl = await pickPhotoDataUrl();
+      if (dataUrl) await runScan(dataUrl);
+    } catch (error) {
+      if (isPickerCancel(error)) return;
+      setScanStatus("");
+      setError(
+        `Tidak bisa mengambil foto. ${String(error?.message || error || "").trim()}`,
+      );
     }
   }
 
@@ -398,7 +435,7 @@ export default function AddTransactionSheet({
                 />
                 <button
                   type="button"
-                  onClick={() => fileRef.current?.click()}
+                  onClick={handleScanClick}
                   disabled={scanning}
                   className="inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[9px] font-semibold text-slate-200 transition hover:bg-white/[0.08] disabled:opacity-60"
                 >

@@ -270,15 +270,167 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** Foto yang dilaporkan ada, tetapi isinya tidak bisa dibaca WebView. */
+export function ocrUnreadableImageError(detail) {
+  return `Foto tidak bisa dibaca dari galeri HP ini (${detail}). Coba tombol Scan lagi lalu pilih "Ambil foto", atau simpan foto sebagai JPG di Galeri lalu pilih ulang.`;
+}
+
+function unreadableImageError(detail) {
+  const error = new Error(ocrUnreadableImageError(detail));
+  error.code = 'OCR_IMAGE';
+  return error;
+}
+
+export function ocrEmptyImageError() {
+  return 'File foto kosong (0 byte), jadi tidak ada yang bisa dibaca. Pilih foto lain atau ambil ulang lewat kamera.';
+}
+
+function emptyImageError() {
+  const error = new Error(ocrEmptyImageError());
+  error.code = 'OCR_IMAGE';
+  return error;
+}
+
+const FORMAT_MIME = {
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  webp: 'image/webp',
+};
+
 /**
- * Buka foto sekali, lalu pakai ulang untuk percobaan berikutnya. Kalau format
- * tidak dikenali perangkat, berhenti dengan pesan jelas — jangan pernah
- * melewatkan file mentah ke mesin OCR.
+ * Format ditentukan dari magic bytes, bukan dari `file.type` — picker Android
+ * sering melaporkan tipe yang tidak cocok dengan isi sebenarnya.
  */
-async function decodeReceiptImage(file) {
-  if (file && typeof createImageBitmap === 'function') {
+export function detectImageFormat(bytes) {
+  if (!bytes || typeof bytes.length !== 'number' || bytes.length < 12) return 'unknown';
+  const ascii = (from, to) => {
+    let out = '';
+    for (let i = from; i < to; i += 1) out += String.fromCharCode(bytes[i]);
+    return out;
+  };
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'gif';
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'bmp';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+  if (ascii(4, 8) === 'ftyp') {
+    const brand = ascii(8, 12);
+    if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'].includes(brand)) {
+      return 'heic';
+    }
+    if (brand === 'avif' || brand === 'avis') return 'avif';
+  }
+  return 'unknown';
+}
+
+/** data URL base64 -> byte. Dipakai karena plugin kamera mengirim base64. */
+export function bytesFromDataUrl(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return new Uint8Array(0);
+  const meta = dataUrl.slice(0, comma);
+  const payload = dataUrl.slice(comma + 1);
+  if (!/;base64/i.test(meta)) {
+    return new TextEncoder().encode(decodeURIComponent(payload));
+  }
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToDataUrl(bytes, mime) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function readWithFileReader(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('FileReader gagal'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+/**
+ * Ambil byte gambar dari File/Blob (input galeri) atau data URL (plugin kamera).
+ * Kalau File dilaporkan punya ukuran tetapi isinya tidak terbaca, berhenti
+ * dengan pesan yang menyebut sumber masalahnya.
+ */
+async function readImageInput(source) {
+  if (typeof source === 'string') {
+    if (!source.startsWith('data:')) throw imageError('sumber gambar tidak dikenali');
+    const bytes = bytesFromDataUrl(source);
+    const format = detectImageFormat(bytes);
+    if (bytes.length === 0) throw emptyImageError();
+    return { bytes, format };
+  }
+  if (!source) throw imageError('tidak ada file foto');
+
+  let bytes;
+  try {
+    const buffer = typeof source.arrayBuffer === 'function'
+      ? await source.arrayBuffer()
+      : await readWithFileReader(source);
+    bytes = new Uint8Array(buffer);
+  } catch (error) {
+    const name = error?.name || 'Error';
+    throw unreadableImageError(`${name}: ${error?.message || 'isi file tidak terbaca'}`);
+  }
+
+  if (bytes.length === 0) {
+    // Sebagian WebView Android mengembalikan buffer kosong tanpa error.
+    throw source.size > 0 ? unreadableImageError(`0 dari ${source.size} byte terbaca`) : emptyImageError();
+  }
+  return { bytes, format: detectImageFormat(bytes) };
+}
+
+function decodeWithImageElement(src, revokeOnClose) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      if (!(image.naturalWidth > 0) || !(image.naturalHeight > 0)) {
+        revokeOnClose();
+        reject(new Error('ukuran gambar 0'));
+        return;
+      }
+      resolve({
+        source: image,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+        close: revokeOnClose,
+      });
+    };
+    image.onerror = () => {
+      revokeOnClose();
+      reject(new Error('decoder menolak gambar'));
+    };
+    image.src = src;
+  });
+}
+
+/**
+ * Buka foto dengan beberapa cara: createImageBitmap, lalu <img> dari blob URL,
+ * lalu <img> dari data URL. Semua jalur sama-sama memakai decoder Chromium,
+ * tetapi tidak semua WebView Android mengizinkan jalur yang sama.
+ */
+async function decodeImage({ bytes, format }) {
+  if (format === 'heic' || format === 'avif') {
+    throw imageError(`format ${format.toUpperCase()} belum didukung`);
+  }
+  const mime = FORMAT_MIME[format] || 'image/jpeg';
+  const blob = new Blob([bytes], { type: mime });
+  const failures = [];
+
+  if (typeof createImageBitmap === 'function') {
     try {
-      const bitmap = await createImageBitmap(file);
+      const bitmap = await createImageBitmap(blob);
       if (bitmap.width > 0 && bitmap.height > 0) {
         return {
           source: bitmap,
@@ -288,31 +440,27 @@ async function decodeReceiptImage(file) {
         };
       }
       bitmap.close?.();
-    } catch {}
+      failures.push('bitmap: 0px');
+    } catch (error) {
+      failures.push(`bitmap: ${error?.name || error?.message || error}`);
+    }
   }
 
-  let url = '';
   try {
-    url = URL.createObjectURL(file);
-    const image = await new Promise((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error('gagal dimuat'));
-      element.src = url;
-    });
-    if (!(image.naturalWidth > 0) || !(image.naturalHeight > 0)) {
-      throw new Error('ukuran kosong');
-    }
-    return {
-      source: image,
-      width: image.naturalWidth,
-      height: image.naturalHeight,
-      close: () => URL.revokeObjectURL(url),
-    };
-  } catch {
-    if (url) URL.revokeObjectURL(url);
-    throw imageError('format tidak dikenali');
+    const url = URL.createObjectURL(blob);
+    return await decodeWithImageElement(url, () => URL.revokeObjectURL(url));
+  } catch (error) {
+    failures.push(`blob: ${error?.message || error}`);
   }
+
+  try {
+    return await decodeWithImageElement(bytesToDataUrl(bytes, mime), () => {});
+  } catch (error) {
+    failures.push(`data: ${error?.message || error}`);
+  }
+
+  const kb = Math.max(1, Math.round(bytes.length / 1024));
+  throw imageError(`${format.toUpperCase()} ${kb} KB; ${failures.join('; ')}`);
 }
 
 /** Gambar ulang foto ke ukuran kerja lalu ubah jadi PGM abu-abu. */
@@ -328,12 +476,34 @@ function imageToPgm(decoded, maxDim) {
   if (!ctx) throw imageError('kanvas tidak tersedia');
   ctx.drawImage(source, 0, 0, w, h);
   const { data } = ctx.getImageData(0, 0, w, h);
-  return grayscalePgm({ data, width: w, height: h });
+  const pgm = grayscalePgm({ data, width: w, height: h });
+  // Lepas memori kanvas secepat mungkin; foto 12 MP bisa puluhan MB.
+  canvas.width = 0;
+  canvas.height = 0;
+  return pgm;
 }
 
-export async function recognizeReceipt(file, onProgress) {
+/**
+ * Baca struk dari File, Blob, atau data URL.
+ *
+ * Piksel dikirim sebagai PGM supaya libjpeg/libpng di dalam WASM tidak pernah
+ * dipakai (decoder itu memanggil longjmp yang tidak didukung build
+ * tesseract-core dan berakhir `Aborted(-1)`). Kalau browser sama sekali tidak
+ * bisa membuka foto, byte asli masih dicoba ke tesseract sebagai upaya terakhir.
+ */
+export async function recognizeReceipt(source, onProgress) {
   onProgress?.('Menyiapkan gambar...');
-  const decoded = await decodeReceiptImage(file);
+  const input = await readImageInput(source);
+
+  let decoded = null;
+  let decodeFailure = null;
+  try {
+    decoded = await decodeImage(input);
+  } catch (error) {
+    decodeFailure = error;
+    console.warn('OCR tidak bisa membuka foto, coba byte mentah', error);
+  }
+
   let lastErr;
   let lastStage = 'init';
   try {
@@ -351,11 +521,13 @@ export async function recognizeReceipt(file, onProgress) {
       const plan = queue.shift();
       let stage = 'init';
       try {
-        const pgm = imageToPgm(decoded, plan.maxDim);
+        const payload = decoded
+          ? imageToPgm(decoded, plan.maxDim)
+          : new Blob([input.bytes], { type: FORMAT_MIME[input.format] || 'image/jpeg' });
         const worker = await withTimeout(getWorker(onProgress, plan.lang), 60000, INIT_SLOW);
         stage = 'read';
         onProgress?.('Membaca teks struk...');
-        const { data } = await withTimeout(worker.recognize(pgm), 90000, READ_SLOW);
+        const { data } = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
         const text = String(data?.text || '');
         const parsed = parseReceiptText(text);
 
@@ -364,7 +536,7 @@ export async function recognizeReceipt(file, onProgress) {
         if (!parsed.amount && !parsed.name && text.trim().length < 8) {
           try {
             await withTimeout(worker.reinitialize('eng'), 45000, INIT_SLOW);
-            const retry = await withTimeout(worker.recognize(pgm), 90000, READ_SLOW);
+            const retry = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
             const retryText = String(retry.data?.text || '');
             const retryParsed = parseReceiptText(retryText);
             // Engine kini hanya memuat `eng`; buang agar scan berikutnya memakai ind+eng.
@@ -377,7 +549,7 @@ export async function recognizeReceipt(file, onProgress) {
               return { text: retryText, parsed: retryParsed };
             }
           } catch (error) {
-            clearWorkerCache();
+            await disposeWorker();
             console.warn('OCR fallback eng gagal', error);
           }
         }
@@ -397,8 +569,12 @@ export async function recognizeReceipt(file, onProgress) {
       }
     }
   } finally {
-    decoded.close?.();
+    decoded?.close?.();
   }
+
+  // Kegagalan membuka foto menjelaskan sebab sebenarnya; error WASM hanya
+  // akibat lanjutannya.
+  if (decodeFailure) throw decodeFailure;
   throw new Error(ocrFailureMessage(lastErr, 'ind+eng', lastStage));
 }
 
@@ -477,6 +653,20 @@ function parseMerchant(text) {
     const val = m[2].trim();
     const letters = (val.match(/\p{L}/gu) || []).length;
     if (letters >= 3 && val.length <= 60 && !/^\d+$/.test(val) && !/bank|indonesia|rekening|nomor/i.test(val)) return val;
+  }
+
+  // 1b) "Label value" tanpa titik dua, gaya mutasi BSI: "Nama Penerima Khalil
+  // Finanda". Tanpa aturan ini, baris judul seperti "Transaksi Berhasil" yang
+  // terpilih sebagai nama.
+  const labelSpaceRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|atas\s*nama|nama\s*toko|nama|toko|merchant)\s+(.+)$/i;
+  for (const line of lines) {
+    const m = line.match(labelSpaceRe);
+    if (!m) continue;
+    const val = m[2].replace(/\s+/g, ' ').trim();
+    const letters = (val.match(/\p{L}/gu) || []).length;
+    if (letters < 3 || val.length > 60) continue;
+    if (/^(transfer|berhasil|sukses|bank|indonesia|rekening|nomor|tanggal|nominal|tunai|debit)\b/i.test(val)) continue;
+    return val;
   }
 
   // 2) Label line then value line.

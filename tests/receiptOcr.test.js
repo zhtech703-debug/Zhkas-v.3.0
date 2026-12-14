@@ -2,11 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  bytesFromDataUrl,
+  detectImageFormat,
   grayscalePgm,
   isUsableTrainedData,
   ocrAssetError,
+  ocrEmptyImageError,
   ocrFailureMessage,
   ocrImageError,
+  ocrUnreadableImageError,
+  parseReceiptText,
   trainedDataCacheKey,
 } from "../src/lib/receiptOcr.js";
 
@@ -100,12 +105,83 @@ test("pixels are sent as grayscale PGM, not a JPEG to decode inside wasm", () =>
   assert.deepEqual([...pgm.slice(header.length)], [255, 0, 128]);
 });
 
-test("recognize() receives the PGM buffer and never the raw file", () => {
+test("recognize() gets a PGM buffer from decoded pixels", () => {
   const src = readFileSync("src/lib/receiptOcr.js", "utf8");
-  assert.match(src, /worker\.recognize\(pgm\)/);
+  assert.match(src, /worker\.recognize\(payload\)/);
   assert.match(src, /grayscalePgm\(\{ data, width: w, height: h \}\)/);
   assert.doesNotMatch(src, /canvas\.toBlob/);
   assert.doesNotMatch(src, /return file;/);
+});
+
+// WebView Android bisa memberi File dengan nama/tipe/ukuran benar tetapi isi
+// tak terbaca. Jalur native mengirim base64 lewat bridge, jadi ada dua bentuk
+// input yang harus diterima, dan isi kosong tidak boleh diteruskan ke OCR.
+test("receipt input accepts gallery files and native base64 data URLs", () => {
+  const src = readFileSync("src/lib/receiptOcr.js", "utf8");
+  assert.match(src, /source\.startsWith\('data:'\)/);
+  assert.match(src, /bytesFromDataUrl\(source\)/);
+  assert.match(src, /await source\.arrayBuffer\(\)/);
+  assert.match(src, /throw (unreadableImageError|emptyImageError)\(/);
+});
+
+test("image format is read from magic bytes, not the reported MIME type", () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const webp = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50,
+  ]);
+  const heic = new Uint8Array([
+    0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63,
+  ]);
+
+  assert.equal(detectImageFormat(jpeg), "jpeg");
+  assert.equal(detectImageFormat(png), "png");
+  assert.equal(detectImageFormat(webp), "webp");
+  assert.equal(detectImageFormat(heic), "heic");
+  assert.equal(detectImageFormat(new Uint8Array([1, 2, 3])), "unknown");
+  assert.equal(detectImageFormat(null), "unknown");
+});
+
+test("base64 data URLs round-trip back to the same bytes", () => {
+  const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x10, 0x20, 0x30, 0x40]);
+  const dataUrl = `data:image/jpeg;base64,${Buffer.from(bytes).toString("base64")}`;
+  assert.deepEqual([...bytesFromDataUrl(dataUrl)], [...bytes]);
+  assert.equal(bytesFromDataUrl("data:image/jpeg;base64,").length, 0);
+});
+
+test("unreadable gallery photos name the device and offer the camera path", () => {
+  const message = ocrUnreadableImageError("NotReadableError: 0 dari 87323 byte terbaca");
+  assert.match(message, /galeri HP ini/);
+  assert.match(message, /Ambil foto/);
+  assert.match(message, /NotReadableError/);
+});
+
+test("empty photo files get their own explanation", () => {
+  const message = ocrEmptyImageError();
+  assert.match(message, /0 byte/);
+  assert.match(message, /Pilih foto lain/);
+});
+
+// Struk transfer BSI menulis label dan nama penerima di satu baris tanpa titik
+// dua. Sebelumnya baris judul "Transaksi Berhasil" ikut terpilih sebagai nama.
+test("transfer receipts use the recipient name, not the page header", () => {
+  const text = [
+    "B by BSI",
+    "Transaksi Berhasil",
+    "14 Des 2026 « 16:29:26",
+    "Nominal Transfer Rp 100.000",
+    "Nama Penerima Khalil Finanda",
+    "Bank Syariah Indonesia (BSI) » 8669215620",
+    ": Zulherman",
+    "Rekening Sumber Bank Syariah Indonesia",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.name, "Khalil Finanda");
+  assert.equal(parsed.amount, 100000);
+  assert.equal(parsed.date.getFullYear(), 2026);
+  assert.equal(parsed.date.getMonth(), 11);
+  assert.equal(parsed.date.getDate(), 14);
 });
 
 test("wasm aborts get a memory hint plus the original cause", () => {
