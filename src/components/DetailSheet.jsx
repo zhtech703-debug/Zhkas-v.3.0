@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock3,
   Landmark,
+  Pencil,
   Share2,
   Tag,
   Trash2,
@@ -18,7 +19,7 @@ import { accountLabel } from "../lib/transactionForm";
 import { registerBackHandler } from "../lib/backStack";
 import CategoryIcon from "./CategoryIcon";
 
-export default function DetailSheet({ transaction, onClose, onDelete, onNotify }) {
+export default function DetailSheet({ transaction, onClose, onDelete, onNotify, onEdit }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   useEffect(() => {
@@ -132,7 +133,16 @@ export default function DetailSheet({ transaction, onClose, onDelete, onNotify }
             </p>
           </div>
 
-          <div className="mt-4 grid grid-cols-[1fr_1.25fr] gap-2.5">
+          <button
+            type="button"
+            onClick={() => onEdit?.(transaction)}
+            className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-[16px] border border-sky-200/20 bg-sky-300/[0.08] py-3.5 text-[11px] font-bold text-sky-100 transition hover:bg-sky-300/[0.12] active:scale-[0.98]"
+          >
+            <Pencil size={13} strokeWidth={2} />
+            Edit transaksi
+          </button>
+
+          <div className="mt-2.5 grid grid-cols-[1fr_1.25fr] gap-2.5">
             <button
               type="button"
               onClick={() => onNotify("Bukti transaksi siap dibagikan.")}

@@ -266,11 +266,20 @@ export default function App() {
 
   const openAddSheet = useCallback((type = "expense") => {
     setSelectedTransaction(null);
-    setAddSheet({ open: true, type });
+    setAddSheet({ open: true, type, transaction: null });
+  }, []);
+
+  const openEditSheet = useCallback((transaction) => {
+    setSelectedTransaction(null);
+    setAddSheet({
+      open: true,
+      type: transaction?.type === "income" ? "income" : "expense",
+      transaction: transaction ?? null,
+    });
   }, []);
 
   const closeAddSheet = useCallback(() => {
-    setAddSheet((current) => ({ ...current, open: false }));
+    setAddSheet((current) => ({ ...current, open: false, transaction: null }));
   }, []);
 
   const openImportSheet = useCallback(() => {
@@ -311,6 +320,13 @@ export default function App() {
     closeAddSheet();
     notify(
       `${transaction.name} tersimpan · ${transaction.type === "income" ? "+" : "−"}${formatRupiah(transaction.amount)}`,
+    );
+  }
+
+  function handleTransactionUpdated(transaction) {
+    closeAddSheet();
+    notify(
+      `${transaction.name} diperbarui · ${transaction.type === "income" ? "+" : "−"}${formatRupiah(transaction.amount)}`,
     );
   }
 
@@ -486,13 +502,16 @@ export default function App() {
             transaction={selectedTransaction}
             onClose={closeDetail}
             onDelete={handleDeleteTransaction}
+            onEdit={openEditSheet}
             onNotify={notify}
           />
           <AddTransactionSheet
             open={addSheet.open}
             initialType={addSheet.type}
+            editingTransaction={addSheet.transaction ?? null}
             onClose={closeAddSheet}
             onSaved={handleTransactionSaved}
+            onUpdated={handleTransactionUpdated}
             onDebtSaved={handleDebtSaved}
             onOpenAccountSettings={openWalletOnly}
           />

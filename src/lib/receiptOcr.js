@@ -1,21 +1,158 @@
 let workerPromise = null;
 let workerLang = '';
 let workerCore = '';
+let preloadedRoot = '';
 
-async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-core-simd-lstm.wasm.js') {
-  if (workerPromise && workerLang === lang && workerCore === coreName) return workerPromise;
-  if (workerPromise) {
-    try { (await workerPromise).terminate?.(); } catch {}
-    workerPromise = null;
-    workerLang = '';
-    workerCore = '';
+/** Tesseract.js memakai `./<lang>.traineddata` sebagai kunci cache IndexedDB. */
+const OCR_CACHE_DB = 'keyval-store';
+const OCR_CACHE_STORE = 'keyval';
+const TRAINED_DATA_MIN_BYTES = 100 * 1024;
+const OCR_LANGS = ['ind', 'eng'];
+
+export function trainedDataCacheKey(lang) {
+  return `./${lang}.traineddata`;
+}
+
+/**
+ * Data bahasa harus utuh dan tidak ter-gzip. Pengemasan APK otomatis meng-gunzip
+ * `*.gz` lalu membuang sufiksnya, jadi file mentah adalah satu-satunya bentuk
+ * yang berperilaku sama di web dan Android.
+ */
+export function isUsableTrainedData(bytes) {
+  if (!bytes || typeof bytes.length !== 'number' || bytes.length < TRAINED_DATA_MIN_BYTES) {
+    return false;
   }
+  const gzipMagic =
+    (bytes[0] === 31 && bytes[1] === 139) || (bytes[1] === 31 && bytes[0] === 139);
+  return !gzipMagic;
+}
+
+/** Pesan untuk aset yang tidak bisa dibaca: sebut berkas dan penyebabnya. */
+export function ocrAssetError(lang, detail) {
+  return `Aset OCR (${lang}.traineddata) bermasalah: ${detail}. Pasang ulang APK terbaru.`;
+}
+
+/** Ubah kegagalan mentah jadi pesan yang bisa ditindaklanjuti pengguna. */
+export function ocrFailureMessage(err, lang = 'ind+eng') {
+  const raw = String(err?.message ?? err ?? '').trim();
+  if (/network error while fetching|failed to fetch|404/i.test(raw)) {
+    return `Aset OCR (${lang}) tidak bisa dibuka aplikasi. ${raw}. Pasang ulang APK terbaru.`;
+  }
+  if (raw) return raw;
+  return 'Gagal membaca struk.';
+}
+
+function assetError(lang, detail) {
+  const error = new Error(ocrAssetError(lang, detail));
+  error.code = 'OCR_ASSET';
+  return error;
+}
+
+function assetRoot() {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+  return `${window.location.origin}${base}`;
+}
+
+/**
+ * Titipkan data bahasa ke cache IndexedDB milik tesseract.js. Worker lalu
+ * memakai cache ini dan tidak perlu fetch sendiri — jalur yang gagal di WebView
+ * Android. Best effort: kalau IndexedDB ditolak, worker tetap fetch seperti biasa.
+ */
+function cacheTrainedData(lang, bytes) {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB tidak tersedia'));
+      return;
+    }
+    const open = indexedDB.open(OCR_CACHE_DB);
+    open.onupgradeneeded = () => {
+      try {
+        open.result.createObjectStore(OCR_CACHE_STORE);
+      } catch {}
+    };
+    open.onerror = () => reject(open.error || new Error('IndexedDB gagal dibuka'));
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const tx = db.transaction(OCR_CACHE_STORE, 'readwrite');
+        tx.objectStore(OCR_CACHE_STORE).put(bytes, trainedDataCacheKey(lang));
+        tx.oncomplete = () => {
+          db.close();
+          resolve(true);
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error || new Error('Cache OCR gagal ditulis'));
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error || new Error('Cache OCR dibatalkan'));
+        };
+      } catch (error) {
+        db.close();
+        reject(error);
+      }
+    };
+  });
+}
+
+/**
+ * Ambil dan validasi .traineddata dari aset aplikasi di thread utama, supaya
+ * aset yang rusak/hilang muncul sebagai pesan jelas, bukan timeout panjang.
+ */
+async function loadTrainedData(lang, root, onProgress) {
+  const url = `${root}tesseract/lang-data/${lang}.traineddata`;
+  onProgress?.(`Memuat data bahasa ${lang}...`);
+  let response;
+  try {
+    response = await fetch(url);
+  } catch (error) {
+    throw assetError(lang, `tidak bisa diunduh (${error?.message || error})`);
+  }
+  if (!response.ok) throw assetError(lang, `HTTP ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!isUsableTrainedData(bytes)) {
+    throw assetError(lang, `isi file tidak valid (${bytes.length} byte)`);
+  }
+  await cacheTrainedData(lang, bytes).catch(() => {});
+  return bytes.length;
+}
+
+function clearWorkerCache() {
+  const pending = workerPromise;
+  workerPromise = null;
+  workerLang = '';
+  workerCore = '';
+  if (pending) {
+    Promise.resolve(pending)
+      .then((worker) => {
+        try { worker?.terminate?.(); } catch {}
+      })
+      .catch(() => {});
+  }
+}
+
+async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-core-lstm.wasm.js') {
+  if (workerPromise && workerLang === lang && workerCore === coreName) return workerPromise;
+  if (workerPromise) clearWorkerCache();
+  const root = assetRoot();
   workerPromise = (async () => {
     const { createWorker } = await import('tesseract.js');
+    if (preloadedRoot !== root) {
+      // Dimuat sekali per sesi; percobaan core berikutnya memakai cache.
+      for (const code of OCR_LANGS) {
+        await loadTrainedData(code, root, onProgress);
+      }
+      preloadedRoot = root;
+    }
     onProgress?.(`Menyiapkan OCR (${lang})...`);
-    const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
-    const root = `${window.location.origin}${base}`;
-    const worker = await createWorker(lang, 1, {
+    let rejectInit;
+    const initFailure = new Promise((_, reject) => {
+      rejectInit = reject;
+    });
+    // Selalu ada handler, supaya kegagalan sesudah init tidak jadi unhandled.
+    initFailure.catch(() => {});
+    const created = createWorker(lang, 1, {
       workerPath: `${root}tesseract/worker.min.js`,
       corePath: `${root}tesseract/${coreName}`,
       // Uncompressed .traineddata: Android packaging auto-gunzips *.gz assets
@@ -23,6 +160,15 @@ async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-cor
       // work identically on web and Android.
       langPath: `${root}tesseract/lang-data`,
       gzip: false,
+      // Worker langsung dari URL aplikasi, bukan blob. Di WebView Android worker
+      // blob bisa berorigin opaque sehingga pengambilan aset aplikasi gagal.
+      workerBlobURL: false,
+      // createWorker membuang error inisialisasi (`.catch(() => {})`), jadi tanpa
+      // hook ini kegagalan ambil .traineddata hanya terlihat sebagai timeout.
+      errorHandler: (data) => {
+        const detail = data?.message ?? data;
+        rejectInit(new Error(String(detail || 'OCR gagal disiapkan')));
+      },
       logger: (m) => {
         if (onProgress && m?.status) {
           const pct = typeof m.progress === 'number' ? Math.round(m.progress * 100) : null;
@@ -30,6 +176,8 @@ async function getWorker(onProgress, lang = 'ind+eng', coreName = 'tesseract-cor
         }
       },
     });
+    created.catch(() => {});
+    const worker = await Promise.race([created, initFailure]);
     workerLang = lang;
     workerCore = coreName;
     return worker;
@@ -86,40 +234,59 @@ export async function recognizeReceipt(file, onProgress) {
   // Prefer non-SIMD core for widest Android WebView compatibility; SIMD as fallback/alt.
   const cores = ['tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js'];
   for (const coreName of cores) {
-    for (const lang of ['ind+eng', 'eng']) {
-      try {
-        const worker = await withTimeout(getWorker(onProgress, lang, coreName), 45000, 'OCR lama menyiapkan engine. Coba ulang.');
-        onProgress?.('Membaca teks struk...');
-        const { data } = await withTimeout(worker.recognize(input), 90000, 'OCR terlalu lama. Coba foto lebih jelas/terang.');
-        const text = String(data?.text || '');
-        const parsed = parseReceiptText(text);
-        // if result is too empty, try next language
-        if (lang === 'ind+eng' && !parsed.amount && !parsed.name && text.trim().length < 8) {
-          lastErr = new Error('Hasil OCR kosong');
-          continue;
+    try {
+      const worker = await withTimeout(
+        getWorker(onProgress, 'ind+eng', coreName),
+        60000,
+        'OCR lama menyiapkan engine. Coba ulang.',
+      );
+      onProgress?.('Membaca teks struk...');
+      let { data } = await withTimeout(
+        worker.recognize(input),
+        90000,
+        'OCR terlalu lama. Coba foto lebih jelas/terang.',
+      );
+      const text = String(data?.text || '');
+      const parsed = parseReceiptText(text);
+      // Struk tertentu gagal total dengan data Indonesia. Data `eng` sudah ikut
+      // dimuat bersama `ind`, jadi engine bisa dipakai ulang tanpa muat ulang.
+      if (!parsed.amount && !parsed.name && text.trim().length < 8) {
+        try {
+          await withTimeout(worker.reinitialize('eng'), 30000, 'OCR lama menyiapkan engine. Coba ulang.');
+          ({ data } = await withTimeout(
+            worker.recognize(input),
+            90000,
+            'OCR terlalu lama. Coba foto lebih jelas/terang.',
+          ));
+          const retryText = String(data?.text || '');
+          const retryParsed = parseReceiptText(retryText);
+          // Engine kini hanya memuat `eng`; buang agar scan berikutnya memakai ind+eng.
+          clearWorkerCache();
+          if (
+            retryParsed.amount ||
+            retryParsed.name ||
+            retryText.trim().length > text.trim().length
+          ) {
+            return { text: retryText, parsed: retryParsed };
+          }
+        } catch (error) {
+          clearWorkerCache();
+          console.warn('OCR fallback eng gagal', error);
         }
-        return { text, parsed };
-      } catch (err) {
-        lastErr = err;
-        // reset worker so next attempt can recreate (do NOT await a hanging workerPromise)
-        const pending = workerPromise;
-        workerPromise = null;
-        workerLang = '';
-        workerCore = '';
-        if (pending) {
-          Promise.resolve(pending).then((w) => { try { w?.terminate?.(); } catch {} }).catch(() => {});
-        }
-        console.warn('OCR attempt failed', { coreName, lang }, err);
-        // Asset missing (404) is not fixable by switching language/core.
-        if (/network error while fetching|failed to fetch|404/i.test(String(err?.message || ''))) {
-          throw new Error(`Aset OCR tidak ditemukan di aplikasi (${lang}). Pasang ulang APK terbaru.`);
-        }
-        // If engine init timed out, don't retry same core with another lang.
-        if (/menyiapkan engine|timeout/i.test(String(err?.message || ''))) break;
       }
+      return { text, parsed };
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      // reset worker so next attempt can recreate (do NOT await a hanging workerPromise)
+      clearWorkerCache();
+      console.warn('OCR attempt failed', { coreName }, err);
+      // Aset yang hilang/rusak tidak bisa diperbaiki dengan ganti core.
+      if (lastErr.code === 'OCR_ASSET') throw lastErr;
+      // Inisialisasi atau pembacaan yang kehabisan waktu: jangan ulang core lain.
+      if (/lama menyiapkan engine|terlalu lama/i.test(lastErr.message || '')) break;
     }
   }
-  throw lastErr || new Error('Gagal membaca struk');
+  throw new Error(ocrFailureMessage(lastErr, 'ind+eng'));
 }
 
 function normalizeNumber(raw) {

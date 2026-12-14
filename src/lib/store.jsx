@@ -26,6 +26,7 @@ import {
 } from "./analytics.js";
 import { debtOutstanding, debtPaid, debtTotals } from "./debts.js";
 import { transactionKey } from "./transactionKey.js";
+import { applyTransactionEdit, patchTransaction } from "./transactionEdit.js";
 
 /**
  * ZhKas keeps every bit of data on this device. There is no server, no bank
@@ -519,6 +520,20 @@ export function FinanceProvider({ children }) {
     return transaction;
   }, []);
 
+  const updateTransaction = useCallback(
+    (id, input) => {
+      const current = state.transactions.find((item) => item.id === id);
+      if (!current) return null;
+
+      const updated = patchTransaction(current, input, state.accounts);
+      if (!updated) return null;
+
+      setState((previous) => applyTransactionEdit(previous, id, updated));
+      return updated;
+    },
+    [state.transactions, state.accounts],
+  );
+
   const importTransactions = useCallback(
     (inputs) => {
       const existing = new Set(state.transactions.map(transactionKey));
@@ -986,6 +1001,7 @@ export function FinanceProvider({ children }) {
       debtSummary,
       addTransaction,
       importTransactions,
+      updateTransaction,
       deleteTransaction,
       addDebt,
       addDebtPayment,
@@ -1003,6 +1019,7 @@ export function FinanceProvider({ children }) {
     state,
     addTransaction,
     importTransactions,
+    updateTransaction,
     deleteTransaction,
     addDebt,
     addDebtPayment,

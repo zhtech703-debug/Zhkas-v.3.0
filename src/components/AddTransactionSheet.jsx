@@ -20,6 +20,7 @@ import { formatRupiah } from "../lib/format";
 import { DEBT_DIRECTIONS } from "../lib/debts";
 import { detectDebtKeyword } from "../lib/debtKeywords";
 import { missingTransactionFields } from "../lib/transactionForm";
+import { EDITABLE_CATEGORIES } from "../lib/transactionEdit";
 import { registerBackHandler } from "../lib/backStack";
 import CategoryIcon from "./CategoryIcon";
 
@@ -49,8 +50,18 @@ function formatDigits(digits) {
   return new Intl.NumberFormat("id-ID").format(Number(digits));
 }
 
-export default function AddTransactionSheet({ open, initialType = "expense", onClose, onSaved, onDebtSaved, onOpenAccountSettings }) {
-  const { accounts, transactions, addTransaction, addDebt } = useFinance();
+export default function AddTransactionSheet({
+  open,
+  initialType = "expense",
+  editingTransaction = null,
+  onClose,
+  onSaved,
+  onUpdated,
+  onDebtSaved,
+  onOpenAccountSettings,
+}) {
+  const { accounts, transactions, addTransaction, addDebt, updateTransaction } = useFinance();
+  const isEditing = Boolean(editingTransaction);
   const [type, setType] = useState(initialType);
   const [amountDigits, setAmountDigits] = useState("");
   const [name, setName] = useState("");
@@ -68,7 +79,13 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
   const nameRef = useRef(null);
   const accountRef = useRef(null);
 
-  const categories = type === "income" ? ["pemasukan"] : expenseCategories;
+  // Saat mengedit, semua kategori boleh dipilih — bukan hanya kategori
+  // pengeluaran yang dipakai untuk transaksi baru.
+  const categories = isEditing
+    ? EDITABLE_CATEGORIES
+    : type === "income"
+      ? ["pemasukan"]
+      : expenseCategories;
   const amount = Number(amountDigits || 0);
   const missingFields = missingTransactionFields({ amount, name });
   const isValid = missingFields.length === 0;
@@ -120,7 +137,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || editingTransaction) return;
     setType(initialType);
     setAmountDigits("");
     setName("");
@@ -133,7 +150,24 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
     setScanStatus("");
     setScanning(false);
     setDebtRoute(null);
-  }, [open, initialType, accounts]);
+  }, [open, initialType, accounts, editingTransaction]);
+
+  // Mode edit: isi semua kolom dari transaksi tersimpan, termasuk kategori aslinya.
+  useEffect(() => {
+    if (!open || !editingTransaction) return;
+    setType(editingTransaction.type === "income" ? "income" : "expense");
+    setAmountDigits(String(Math.round(editingTransaction.amount || 0)));
+    setName(editingTransaction.name ?? "");
+    setPos(editingTransaction.pos ?? "");
+    setCategory(editingTransaction.category ?? "makan");
+    setAccount(editingTransaction.account ?? "");
+    setDateValue(toDateInputValue(new Date(editingTransaction.date ?? Date.now())));
+    setNote(editingTransaction.note ?? "");
+    setError("");
+    setScanStatus("");
+    setScanning(false);
+    setDebtRoute(null);
+  }, [open, editingTransaction]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -217,6 +251,13 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
     setError("");
   }
 
+  // Kategori menentukan jenis transaksi: `pemasukan` = uang masuk, sisanya keluar.
+  function selectCategory(item) {
+    setCategory(item);
+    setType(item === "pemasukan" ? "income" : "expense");
+    setError("");
+  }
+
   function handleAmountChange(event) {
     const digits = event.target.value.replace(/\D/g, "").slice(0, 12);
     setAmountDigits(digits);
@@ -236,6 +277,26 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
 
     if (previewDate.getTime() > endOfToday().getTime()) {
       setError("Tanggal tidak boleh di masa depan. Periksa tanggal di HP kamu.");
+      return;
+    }
+
+    if (isEditing) {
+      const updated = updateTransaction(editingTransaction.id, {
+        name,
+        pos,
+        amount,
+        category: type === "income" ? "pemasukan" : category,
+        account,
+        note,
+        date: previewDate,
+      });
+
+      if (!updated) {
+        setError("Perubahan belum bisa disimpan. Cek kembali datanya.");
+        return;
+      }
+
+      onUpdated?.(updated);
       return;
     }
 
@@ -289,7 +350,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Catat transaksi baru"
+        aria-label={isEditing ? "Edit transaksi" : "Catat transaksi baru"}
         className="sheet-up sheet-panel app-scroll relative max-h-[92%] overflow-y-auto overscroll-contain rounded-t-[34px] border-t border-white/[0.11] bg-[#080D16] pb-8 shadow-[0_-30px_80px_rgba(0,0,0,.6)]"
       >
         <div className="sheet-grabber sticky top-0 z-20 flex justify-center bg-gradient-to-b from-[#080D16] via-[#080D16] to-transparent pb-2 pt-3">
@@ -316,33 +377,40 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
           </div>
 
           <h2 className="mt-3 text-[22px] font-semibold tracking-[-0.035em] text-white">
-            Catat transaksi<span className="text-glacier">.</span>
+            {isEditing ? "Edit transaksi" : "Catat transaksi"}
+            <span className="text-glacier">.</span>
           </h2>
           <p className="mt-1 text-[11px] font-medium text-slate-400">
-            Data hanya masuk ke perangkat ini. Tidak ada PIN, OTP, atau nomor rekening.
+            {isEditing
+              ? "Ubah nominal, kategori, atau sumber dana. Saldo kartu ikut disesuaikan."
+              : "Data hanya masuk ke perangkat ini. Tidak ada PIN, OTP, atau nomor rekening."}
           </p>
 
-          <div className="mt-4 flex items-center gap-2">
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleScanFile}
-            />
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              disabled={scanning}
-              className="inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[9px] font-semibold text-slate-200 transition hover:bg-white/[0.08] disabled:opacity-60"
-            >
-              {scanning ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
-              {scanning ? "Membaca struk..." : "Scan foto struk"}
-            </button>
-            <span className="text-[8px] text-slate-500">Isi otomatis nominal/nama/tanggal</span>
-          </div>
-          {scanStatus && (
-            <p className="mt-2 text-[8.5px] font-medium text-sky-100/80">{scanStatus}</p>
+          {!isEditing && (
+            <>
+              <div className="mt-4 flex items-center gap-2">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleScanFile}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  disabled={scanning}
+                  className="inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[9px] font-semibold text-slate-200 transition hover:bg-white/[0.08] disabled:opacity-60"
+                >
+                  {scanning ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
+                  {scanning ? "Membaca struk..." : "Scan foto struk"}
+                </button>
+                <span className="text-[8px] text-slate-500">Isi otomatis nominal/nama/tanggal</span>
+              </div>
+              {scanStatus && (
+                <p className="mt-2 text-[8.5px] font-medium text-sky-100/80">{scanStatus}</p>
+              )}
+            </>
           )}
 
           <div className="mt-5 grid grid-cols-2 gap-1.5 rounded-[18px] border border-white/[0.06] bg-white/[0.028] p-1.5">
@@ -446,7 +514,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
             )}
           </div>
 
-          {recentTemplates.length > 0 && (
+          {!isEditing && recentTemplates.length > 0 && (
             <div className="mt-3">
               <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">
                 Terakhir dipakai
@@ -507,7 +575,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
                   <button
                     key={item}
                     type="button"
-                    onClick={() => setCategory(item)}
+                    onClick={() => selectCategory(item)}
                     aria-pressed={active}
                     className={`flex items-center gap-1.5 rounded-[14px] border px-2 py-2 text-left text-[10.5px] font-semibold transition ${
                       active
@@ -631,7 +699,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
             </div>
           </div>
 
-          {debtSignal.matched && debtRoute === null && (
+          {!isEditing && debtSignal.matched && debtRoute === null && (
             <div className="mt-3 rounded-[20px] border border-[#FFCE8F]/20 bg-[#FFCE8F]/[0.055] px-3.5 py-3">
               <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#FFD9A8]">
                 <HandCoins size={12} strokeWidth={2} />
@@ -684,7 +752,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
             </div>
           )}
 
-          {debtMeta && (
+          {!isEditing && debtMeta && (
             <div
               className="mt-3 rounded-[18px] border px-3.5 py-3"
               style={{ borderColor: `${debtMeta.accent}33`, background: debtMeta.soft }}
@@ -763,7 +831,7 @@ export default function AddTransactionSheet({ open, initialType = "expense", onC
               }`}
             >
               <Check size={14} strokeWidth={2.6} />
-              Simpan transaksi
+              {isEditing ? "Simpan perubahan" : "Simpan transaksi"}
             </button>
           </div>
 
