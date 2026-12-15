@@ -1,12 +1,20 @@
 /**
- * Sinkronisasi opsional ke Google Drive (appDataFolder) memakai OAuth token
- * dari Google Identity Services. Token hanya hidup di memori tab ini dan tidak
- * pernah disimpan ke localStorage. Tidak ada kredensial bank yang disentuh.
+ * Sinkronisasi opsional ke Google Drive (appDataFolder).
  *
- * Catatan: Client ID OAuth adalah identitas publik aplikasi, bukan rahasia.
- * Pengguna membuatnya sendiri di Google Cloud Console dan menempelkannya di
- * menu Sinkronisasi.
+ * Masuk akun ("sign-in/daftar") memakai Google: di APK lewat plugin native
+ * GoogleDriveAuth (Credential Manager + AuthorizationClient — popup GIS
+ * diblokir Google di WebView), di web lewat Google Identity Services.
+ * Client ID Web bawaan proyek ada di googleAuthConfig.js; kolom Client ID
+ * manual lama hanya menjadi fallback "Lanjutan" (BYOC).
+ *
+ * Token akses hanya hidup di memori sesi ini dan tidak pernah disimpan ke
+ * localStorage. Yang persisten hanyalah profil akun + mode sinkron +
+ * waktu sinkron terakhir (di settings.cloud). Tidak ada kredensial bank
+ * yang disentuh.
  */
+
+import { buildBackup } from "./backup.js";
+import { GOOGLE_WEB_CLIENT_ID } from "./googleAuthConfig.js";
 
 const GIS_SRC = "https://accounts.google.com/gsi/client";
 export const GOOGLE_SCOPE =
@@ -55,7 +63,7 @@ export function loadGoogleIdentity() {
   return gisPromise;
 }
 
-export async function connectGoogle(clientId) {
+export async function connectGoogle(clientId, options = {}) {
   if (!clientId || !clientId.trim()) {
     throw new Error("Isi Google OAuth Client ID terlebih dahulu.");
   }
@@ -102,7 +110,7 @@ export async function connectGoogle(clientId) {
         },
       });
 
-      tokenClient.requestAccessToken({ prompt: "consent" });
+      tokenClient.requestAccessToken({ prompt: options.prompt ?? "consent" });
     } catch (error) {
       reject(
         new Error(
@@ -143,7 +151,12 @@ async function getUserInfo(token) {
   return {
     name: profile.name || profile.email || "Akun Google",
     email: profile.email || "",
+    photoUrl: profile.picture || "",
   };
+}
+
+export async function fetchGoogleUserInfo(token) {
+  return getUserInfo(token);
 }
 
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
@@ -267,4 +280,188 @@ export function formatCloudDate(value) {
   })
     .format(date)
     .replace(":", ".");
+}
+
+// --- Masuk dengan Google (akun) + mode sinkron ---
+
+let memorySession = null;
+let nativeAuthPlugin = null;
+let nativeAuthLoading = null;
+
+async function detectNativeApp() {
+  try {
+    const { Capacitor } = await import("@capacitor/core");
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+// PENTING: proxy plugin Capacitor tidak boleh melewati Promise adoption
+// (return telanjang dari async function memanggil proxy.then() -> error
+// "GoogleDriveAuth.then() is not implemented" dan promise menggantung).
+// Bungkus dalam objek polos { plugin } — pelajaran dari bug scan v1.1.9.
+async function loadNativeAuth() {
+  if (!nativeAuthPlugin) {
+    if (!nativeAuthLoading) {
+      nativeAuthLoading = (async () => {
+        const { registerPlugin } = await import("@capacitor/core");
+        return { plugin: registerPlugin("GoogleDriveAuth") };
+      })().catch((error) => {
+        nativeAuthLoading = null;
+        throw error;
+      });
+    }
+    const loaded = await nativeAuthLoading;
+    nativeAuthPlugin = loaded.plugin;
+  }
+  return { plugin: nativeAuthPlugin };
+}
+
+function normalizeNativeSession(res, fallbackUser = {}) {
+  const expiresIn = Number(res?.expiresInSeconds || 3600);
+  const email = String(res?.email || fallbackUser.email || "");
+  return {
+    token: String(res?.accessToken || ""),
+    expiresAt: Date.now() + expiresIn * 1000,
+    user: {
+      name: String(res?.name || fallbackUser.name || email || "Akun Google"),
+      email,
+      photoUrl: String(res?.photoUrl || fallbackUser.photoUrl || ""),
+    },
+  };
+}
+
+/** Mode sinkron: "auto" hanya bila dipilih eksplisit; sisanya manual. */
+export function normalizeSyncMode(value) {
+  return value === "auto" ? "auto" : "manual";
+}
+
+export function isCloudSignedIn(cloud) {
+  return Boolean(String(cloud?.email || "").trim());
+}
+
+function toEpochMs(value) {
+  if (value === null || value === undefined || value === "") return 0;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  const t = Date.parse(String(value));
+  return Number.isNaN(t) ? 0 : t;
+}
+
+/** Tawarkan pulihkan bila backup cloud lebih baru dari sinkron terakhir perangkat ini. */
+export function shouldOfferRestore(latestBackupTime, cloud) {
+  const latest = toEpochMs(latestBackupTime);
+  if (!latest) return false;
+  const last = toEpochMs(cloud?.lastSyncAt);
+  return last === 0 || latest > last;
+}
+
+/**
+ * Masuk dengan Google (sign-in = daftar akun sekaligus).
+ * Native: plugin GoogleDriveAuth. Web: GIS dengan Client ID bawaan
+ * (atau legacyClientId dari pengaturan lanjutan bila bawaan kosong).
+ */
+export async function signInWithGoogle(options = {}) {
+  const legacyClientId = String(options.legacyClientId || "").trim();
+  const webClientId = GOOGLE_WEB_CLIENT_ID || legacyClientId;
+  if (!webClientId) {
+    throw new Error("Sinkron Google belum dikonfigurasi di build ini.");
+  }
+
+  if (await detectNativeApp()) {
+    const { plugin } = await loadNativeAuth();
+    const res = await plugin.signIn({ webClientId, silent: false });
+    memorySession = normalizeNativeSession(res);
+    if (!memorySession.token) {
+      throw new Error("Gagal masuk dengan Google. Coba lagi.");
+    }
+    if (!memorySession.user.email) {
+      try {
+        const info = await getUserInfo(memorySession.token);
+        memorySession.user = {
+          name: info.name || memorySession.user.name,
+          email: info.email || "",
+          photoUrl: info.photoUrl || memorySession.user.photoUrl,
+        };
+      } catch {
+        // Profil dari token tetap dipakai; email bisa dilengkapi nanti.
+      }
+    }
+    return memorySession;
+  }
+
+  const result = await connectGoogle(webClientId);
+  memorySession = {
+    token: result.token,
+    expiresAt: result.expiresAt,
+    user: {
+      name: result.user?.name || "Akun Google",
+      email: result.user?.email || "",
+      photoUrl: result.user?.photoUrl || "",
+    },
+  };
+  return memorySession;
+}
+
+/**
+ * Dapatkan access token: dari memori bila masih segar, bila tidak minta
+ * senyap ke native (AuthorizationClient tanpa UI bila consent sudah ada)
+ * atau GIS senyap di web. Melempar error ramah bila perlu login manual.
+ */
+export async function ensureAccessToken(cloudSettings = {}) {
+  if (isTokenFresh(memorySession)) return memorySession.token;
+
+  if (await detectNativeApp()) {
+    const { plugin } = await loadNativeAuth();
+    const res = await plugin.getAccessToken({ silent: true });
+    memorySession = normalizeNativeSession(res, memorySession?.user || cloudSettings);
+    if (!memorySession.token) {
+      throw new Error("Sesi Google berakhir. Buka menu Sinkronisasi untuk menghubungkan ulang.");
+    }
+    return memorySession.token;
+  }
+
+  const webClientId = GOOGLE_WEB_CLIENT_ID || String(cloudSettings.clientId || "").trim();
+  if (!webClientId) {
+    throw new Error("Sinkron Google belum dikonfigurasi di build ini.");
+  }
+  const result = await connectGoogle(webClientId, { prompt: "" });
+  memorySession = {
+    token: result.token,
+    expiresAt: result.expiresAt,
+    user: {
+      name: result.user?.name || cloudSettings.name || "Akun Google",
+      email: result.user?.email || cloudSettings.email || "",
+      photoUrl: result.user?.photoUrl || cloudSettings.photoUrl || "",
+    },
+  };
+  return memorySession.token;
+}
+
+/** Putuskan akun: cabut token dan bersihkan keadaan kredensial native. */
+export async function signOutGoogle() {
+  const token = memorySession?.token || "";
+  memorySession = null;
+  try {
+    if (await detectNativeApp()) {
+      const { plugin } = await loadNativeAuth();
+      await plugin.signOut();
+    }
+  } catch {
+    // Pembersihan best-effort; sesi lokal tetap dianggap putus.
+  }
+  if (token) {
+    try {
+      await revokeGoogleToken(token);
+    } catch {
+      // Token kedaluwarsa sendiri.
+    }
+  }
+}
+
+/** Unggah backup polos (tanpa passphrase) dari data aplikasi saat ini. */
+export async function uploadCurrentBackup(token, parts) {
+  const payload = buildBackup(parts);
+  const fileName = `zhkas-backup-${new Date().toISOString().slice(0, 10)}.zhkas`;
+  return uploadBackup(token, { fileName, content: JSON.stringify(payload) });
 }

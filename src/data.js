@@ -752,6 +752,9 @@ export const seedSettings = {
   cloud: {
     clientId: "",
     email: "",
+    name: "",
+    photoUrl: "",
+    syncMode: "manual",
     lastSyncAt: null,
   },
 };

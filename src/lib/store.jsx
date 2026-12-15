@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -55,7 +56,14 @@ const cleanSettings = {
   emergencyFundMonths: 3,
   theme: "dark",
   accent: "glacier",
-  cloud: { clientId: "", email: "", lastSyncAt: null },
+  cloud: {
+    clientId: "",
+    email: "",
+    name: "",
+    photoUrl: "",
+    syncMode: "manual",
+    lastSyncAt: null,
+  },
 };
 
 const baseBudgets = import.meta.env.DEV ? budgetLimits : emptyBudgets;
@@ -182,6 +190,9 @@ function normalizeSettings(raw) {
     cloud: {
       clientId: String(cloud.clientId ?? "").trim().slice(0, 200),
       email: String(cloud.email ?? "").trim().slice(0, 120),
+      name: String(cloud.name ?? "").trim().slice(0, 120),
+      photoUrl: String(cloud.photoUrl ?? "").trim().slice(0, 500),
+      syncMode: cloud.syncMode === "auto" ? "auto" : "manual",
       lastSyncAt: reviveDate(cloud.lastSyncAt)
         ? new Date(cloud.lastSyncAt).toISOString()
         : null,
@@ -503,6 +514,44 @@ function applyDebtCash(
 
 export function FinanceProvider({ children }) {
   const [state, setState] = useState(loadState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const dataSnapshotRef = useRef(null);
+  const syncTimerRef = useRef(null);
+
+  // Sinkron otomatis (mode "auto"): setelah data berubah, tunggu sebentar
+  // lalu unggah backup. Kegagalan senyap — statusnya terlihat di menu
+  // Sinkronisasi dari lastSyncAt yang tidak berubah. Pembaruan lastSyncAt
+  // setelah sukses tidak memicu upload berikutnya karena snapshot data
+  // (accounts/budgets/transactions/debts) tidak berubah.
+  const runAutoSync = useCallback(async () => {
+    const current = stateRef.current;
+    const cloud = current.settings?.cloud;
+    if (cloud?.syncMode !== "auto" || !cloud?.email) return;
+    try {
+      const { ensureAccessToken, uploadCurrentBackup } = await import("./cloud.js");
+      const token = await ensureAccessToken(cloud);
+      await uploadCurrentBackup(token, {
+        accounts: current.accounts,
+        budgets: current.budgets,
+        transactions: current.transactions,
+        debts: current.debts,
+        settings: current.settings,
+      });
+      setState((previous) => ({
+        ...previous,
+        settings: {
+          ...previous.settings,
+          cloud: {
+            ...previous.settings.cloud,
+            lastSyncAt: new Date().toISOString(),
+          },
+        },
+      }));
+    } catch (error) {
+      console.warn("ZhKas: sinkron otomatis gagal.", error);
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -510,7 +559,27 @@ export function FinanceProvider({ children }) {
     } catch (error) {
       console.warn("ZhKas: penyimpanan lokal tidak tersedia.", error);
     }
-  }, [state]);
+    const dataJson = JSON.stringify({
+      a: state.accounts,
+      b: state.budgets,
+      t: state.transactions,
+      d: state.debts,
+    });
+    const previousData = dataSnapshotRef.current;
+    dataSnapshotRef.current = dataJson;
+    const cloud = state.settings?.cloud;
+    if (
+      previousData !== null &&
+      previousData !== dataJson &&
+      cloud?.syncMode === "auto" &&
+      cloud?.email
+    ) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        void runAutoSync();
+      }, 8000);
+    }
+  }, [state, runAutoSync]);
 
   const addTransaction = useCallback((input) => {
     const transaction = createTransaction(input);

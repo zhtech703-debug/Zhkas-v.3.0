@@ -105,6 +105,9 @@ function normalizeSettings(raw) {
     cloud: {
       clientId: String(cloud.clientId ?? "").trim().slice(0, 200),
       email: String(cloud.email ?? "").trim().slice(0, 120),
+      name: String(cloud.name ?? "").trim().slice(0, 120),
+      photoUrl: String(cloud.photoUrl ?? "").trim().slice(0, 500),
+      syncMode: cloud.syncMode === "auto" ? "auto" : "manual",
       lastSyncAt: cloud.lastSyncAt ? String(cloud.lastSyncAt) : null,
     },
   };
