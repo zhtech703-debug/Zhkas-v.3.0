@@ -1,12 +1,28 @@
 /**
- * Ambil foto struk lewat picker native (kamera/galeri).
+ * Ambil foto struk lewat picker native (plugin lokal ReceiptPicker).
  *
- * Di WebView Android, <input type="file"> kadang memberi File dengan nama,
- * tipe, dan ukuran yang benar tetapi isinya tidak bisa dibaca
- * (`NotReadableError`). Mesin OCR lalu menerima 0 byte dan gagal. Plugin
- * kamera menyerahkan foto sebagai data URL base64 lewat bridge, jadi WebView
- * tidak perlu membaca file sama sekali.
+ * Plugin kamera generik mendecode foto galeri secara penuh resolusi sebelum
+ * memperkecil, sehingga foto besar/HEIC gagal dengan "Unable to process
+ * bitmap". ReceiptPicker membaca batas gambar di sisi native, decode dengan
+ * sampling, menerapkan rotasi EXIF, lalu mengembalikan JPEG kecil sebagai
+ * data URL. WebView tidak perlu membaca file galeri sama sekali.
  */
+
+let receiptPickerPromise = null;
+
+async function loadReceiptPicker() {
+  if (!receiptPickerPromise) {
+    receiptPickerPromise = (async () => {
+      const { registerPlugin } = await import("@capacitor/core");
+      return registerPlugin("ReceiptPicker");
+    })().catch((error) => {
+      receiptPickerPromise = null;
+      throw error;
+    });
+  }
+  return receiptPickerPromise;
+}
+
 export async function isNativeApp() {
   try {
     const { Capacitor } = await import("@capacitor/core");
@@ -17,22 +33,18 @@ export async function isNativeApp() {
 }
 
 export function isPickerCancel(error) {
-  return /cancel/i.test(String(error?.message ?? error ?? ""));
+  return (
+    String(error?.code ?? "") === "CANCELLED" ||
+    /cancel/i.test(String(error?.message ?? error ?? ""))
+  );
 }
 
 export async function pickPhotoDataUrl() {
-  const { Camera, CameraResultType, CameraSource } = await import(
-    "@capacitor/camera"
-  );
-  const photo = await Camera.getPhoto({
-    resultType: CameraResultType.DataUrl,
-    source: CameraSource.Prompt,
-    quality: 90,
-    width: 1600,
-    height: 1600,
-    correctOrientation: true,
-    allowEditing: false,
-    saveToGallery: false,
+  const picker = await loadReceiptPicker();
+  const photo = await picker.pick({
+    source: "prompt",
+    maxDimension: 2000,
+    quality: 88,
     promptLabelHeader: "Scan struk",
     promptLabelPhoto: "Pilih dari galeri",
     promptLabelPicture: "Ambil foto",

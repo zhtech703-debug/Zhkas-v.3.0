@@ -1,0 +1,10 @@
+{
+  "name": "receipt-picker",
+  "version": "1.0.0",
+  "description": "Native receipt photo picker for ZhKas: downsamples while decoding so large gallery photos do not exhaust memory, applies EXIF rotation, and returns a JPEG data URL.",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}

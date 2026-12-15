@@ -37,16 +37,78 @@ export function isUsableTrainedData(bytes) {
  * sederhana tanpa libjpeg/libpng, jadi foto tidak lagi melewati decoder WASM
  * yang memanggil longjmp dan berujung `RuntimeError: Aborted(-1)` di WebView
  * Android (biasanya karena gambar besar atau memori terbatas).
+ *
+ * Selain grayscale biasa, fungsi ini:
+ * - membalik gambar bertema gelap (screenshot aplikasi bank/belanja dengan
+ *   teks putih di latar gelap terbaca sebagai tepi yang gelap), dan
+ * - merentangkan kontras dari persentil histogram supaya struk termal yang
+ *   pudar (SPBU, struk toko lama) tetap terbaca.
  */
 export function grayscalePgm({ data, width, height }) {
   const header = `P5\n${width} ${height}\n255\n`;
-  const out = new Uint8Array(header.length + width * height);
+  const pixels = width * height;
+  const grays = new Uint8Array(pixels);
+  const histogram = new Uint32Array(256);
+  let borderSum = 0;
+  let borderCount = 0;
+
+  for (let index = 0; index < pixels; index += 1) {
+    const source = index * 4;
+    const gray = Math.round(
+      data[source] * 0.299 + data[source + 1] * 0.587 + data[source + 2] * 0.114,
+    );
+    grays[index] = gray;
+    histogram[gray] += 1;
+    const x = width > 0 ? index % width : 0;
+    const y = width > 0 ? Math.floor(index / width) : 0;
+    if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+      borderSum += gray;
+      borderCount += 1;
+    }
+  }
+
+  const invert = borderCount > 0 && borderSum / borderCount < 110;
+  if (invert) {
+    histogram.fill(0);
+    for (let index = 0; index < pixels; index += 1) {
+      grays[index] = 255 - grays[index];
+      histogram[grays[index]] += 1;
+    }
+  }
+
+  let lo = 0;
+  let hi = 255;
+  if (pixels > 0) {
+    const lowTarget = pixels * 0.02;
+    const highTarget = pixels * 0.98;
+    let cumulative = 0;
+    let foundLo = false;
+    for (let value = 0; value < 256; value += 1) {
+      cumulative += histogram[value];
+      if (!foundLo && cumulative >= lowTarget) {
+        lo = value;
+        foundLo = true;
+      }
+      if (cumulative >= highTarget) {
+        hi = value;
+        break;
+      }
+    }
+  }
+
+  const out = new Uint8Array(header.length + pixels);
   for (let i = 0; i < header.length; i += 1) out[i] = header.charCodeAt(i);
-  for (let source = 0, target = header.length; source < data.length; source += 4, target += 1) {
-    const gray = data[source] * 0.299 + data[source + 1] * 0.587 + data[source + 2] * 0.114;
-    // Sedikit kontras supaya teks tipis di struk tetap terbaca.
-    const contrast = Math.min(255, Math.max(0, (gray - 128) * 1.2 + 128));
-    out[target] = Math.round(contrast);
+  const range = hi - lo;
+  for (let index = 0; index < pixels; index += 1) {
+    const gray = grays[index];
+    let value;
+    if (range >= 40) {
+      value = ((gray - lo) * 255) / range;
+    } else {
+      // Gambar nyaris satu warna; pakai kontras tetap agar tidak meledak.
+      value = (gray - 128) * 1.2 + 128;
+    }
+    out[header.length + index] = Math.min(255, Math.max(0, Math.round(value)));
   }
   return out;
 }
@@ -430,7 +492,13 @@ async function decodeImage({ bytes, format }) {
 
   if (typeof createImageBitmap === 'function') {
     try {
-      const bitmap = await createImageBitmap(blob);
+      let bitmap;
+      try {
+        // Hormati rotasi EXIF kamera; tanpa ini foto potret bisa miring 90 derajat.
+        bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = await createImageBitmap(blob);
+      }
       if (bitmap.width > 0 && bitmap.height > 0) {
         return {
           source: bitmap,
@@ -464,19 +532,29 @@ async function decodeImage({ bytes, format }) {
 }
 
 /** Gambar ulang foto ke ukuran kerja lalu ubah jadi PGM abu-abu. */
-function imageToPgm(decoded, maxDim) {
+function imageToPgm(decoded, maxDim, rotate = 0) {
   const { source, width, height } = decoded;
   const scale = Math.min(1, maxDim / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
+  const degrees = ((Math.round(rotate) % 360) + 360) % 360;
+  const swapped = degrees === 90 || degrees === 270;
+  const outWidth = swapped ? h : w;
+  const outHeight = swapped ? w : h;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = outWidth;
+  canvas.height = outHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw imageError('kanvas tidak tersedia');
-  ctx.drawImage(source, 0, 0, w, h);
-  const { data } = ctx.getImageData(0, 0, w, h);
-  const pgm = grayscalePgm({ data, width: w, height: h });
+  if (degrees) {
+    ctx.translate(outWidth / 2, outHeight / 2);
+    ctx.rotate((degrees * Math.PI) / 180);
+    ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  } else {
+    ctx.drawImage(source, 0, 0, w, h);
+  }
+  const { data } = ctx.getImageData(0, 0, outWidth, outHeight);
+  const pgm = grayscalePgm({ data, width: outWidth, height: outHeight });
   // Lepas memori kanvas secepat mungkin; foto 12 MP bisa puluhan MB.
   canvas.width = 0;
   canvas.height = 0;
@@ -508,21 +586,31 @@ export async function recognizeReceipt(source, onProgress) {
   let lastStage = 'init';
   try {
     // Percobaan 1 pakai resolusi penuh. Kalau gagal saat membaca (bukan saat
-    // menyiapkan engine), ulangi dengan gambar lebih kecil. Kalau gagal saat
-    // menyiapkan engine, lompat ke satu bahasa saja agar memori lebih ringan.
-    let queue = [
-      { lang: 'ind+eng', maxDim: MAX_IMAGE_DIM },
-      { lang: 'ind+eng', maxDim: RETRY_IMAGE_DIM },
-    ];
-    const lightPlan = { lang: 'ind', maxDim: RETRY_IMAGE_DIM };
+    // menyiapkan engine), ulangi dengan gambar lebih kecil. Kalau hasil baca
+    // kosong (kemungkinan foto miring/terbalik), coba rotasi 180/90/270.
+    // Kalau gagal saat menyiapkan engine, lompat ke satu bahasa saja agar
+    // memori lebih ringan. Rotasi hanya dicapai bila percobaan tegak tidak
+    // menghasilkan nominal/nama, jadi struk normal tetap selesai di percobaan 1.
+    let queue = decoded
+      ? [
+          { lang: 'ind+eng', maxDim: MAX_IMAGE_DIM, rotate: 0 },
+          { lang: 'ind+eng', maxDim: RETRY_IMAGE_DIM, rotate: 0 },
+          { lang: 'ind+eng', maxDim: RETRY_IMAGE_DIM, rotate: 180 },
+          { lang: 'ind+eng', maxDim: RETRY_IMAGE_DIM, rotate: 90 },
+          { lang: 'ind+eng', maxDim: RETRY_IMAGE_DIM, rotate: 270 },
+        ]
+      : [{ lang: 'ind+eng', maxDim: MAX_IMAGE_DIM, rotate: 0 }];
+    const lightPlan = { lang: 'ind', maxDim: RETRY_IMAGE_DIM, rotate: 0 };
     let usedLight = false;
+    let best = null;
+    let engTried = false;
 
     while (queue.length > 0) {
       const plan = queue.shift();
       let stage = 'init';
       try {
         const payload = decoded
-          ? imageToPgm(decoded, plan.maxDim)
+          ? imageToPgm(decoded, plan.maxDim, plan.rotate || 0)
           : new Blob([input.bytes], { type: FORMAT_MIME[input.format] || 'image/jpeg' });
         const worker = await withTimeout(getWorker(onProgress, plan.lang), 60000, INIT_SLOW);
         stage = 'read';
@@ -531,27 +619,37 @@ export async function recognizeReceipt(source, onProgress) {
         const text = String(data?.text || '');
         const parsed = parseReceiptText(text);
 
-        // Struk tertentu gagal total dengan data Indonesia. Data `eng` sudah ikut
-        // dimuat bersama `ind`, jadi engine bisa dipakai ulang tanpa muat ulang.
-        if (!parsed.amount && !parsed.name && text.trim().length < 8) {
-          try {
-            await withTimeout(worker.reinitialize('eng'), 45000, INIT_SLOW);
-            const retry = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
-            const retryText = String(retry.data?.text || '');
-            const retryParsed = parseReceiptText(retryText);
-            // Engine kini hanya memuat `eng`; buang agar scan berikutnya memakai ind+eng.
-            await disposeWorker();
-            if (
-              retryParsed.amount ||
-              retryParsed.name ||
-              retryText.trim().length > text.trim().length
-            ) {
-              return { text: retryText, parsed: retryParsed };
-            }
-          } catch (error) {
-            await disposeWorker();
-            console.warn('OCR fallback eng gagal', error);
+        if (!parsed.amount) {
+          if (!best || text.trim().length > best.text.trim().length) {
+            best = { text, parsed };
           }
+
+          // Struk tertentu gagal total dengan data Indonesia. Data `eng` sudah
+          // ikut dimuat bersama `ind`, jadi engine bisa dipakai ulang tanpa
+          // muat ulang. Cukup sekali; sesudahnya lanjut ke rotasi berikutnya.
+          if (!engTried && text.trim().length < 8) {
+            engTried = true;
+            try {
+              await withTimeout(worker.reinitialize('eng'), 45000, INIT_SLOW);
+              const retry = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
+              const retryText = String(retry.data?.text || '');
+              const retryParsed = parseReceiptText(retryText);
+              if (retryParsed.amount) {
+                await disposeWorker();
+                return { text: retryText, parsed: retryParsed };
+              }
+              if (retryText.trim().length > best.text.trim().length) {
+                best = { text: retryText, parsed: retryParsed };
+              }
+            } catch (error) {
+              console.warn('OCR fallback eng gagal', error);
+            }
+            // Engine kini hanya memuat `eng` (atau rusak); buang workernya.
+            await disposeWorker();
+          }
+
+          if (queue.length === 0) return best;
+          continue;
         }
         return { text, parsed };
       } catch (err) {
@@ -568,6 +666,7 @@ export async function recognizeReceipt(source, onProgress) {
         }
       }
     }
+    if (best) return best;
   } finally {
     decoded?.close?.();
   }
@@ -598,6 +697,8 @@ function parseDate(text) {
     /\b(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})\b/,
     /\b(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})\b/,
     /\b(\d{1,2})\s+(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)\w*[\s,]+(\d{2,4})\b/i,
+    // Gaya AS pada screenshot/email belanja online: "Des 15, 2026".
+    /\b(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)\w*\s+(\d{1,2}),?\s+(\d{4})\b/i,
   ];
   const months = {jan:1,feb:2,mar:3,apr:4,mei:5,may:5,jun:6,jul:7,agu:8,aug:8,sep:9,okt:10,oct:10,nov:11,des:12,dec:12};
   for (const re of patterns) {
@@ -605,6 +706,7 @@ function parseDate(text) {
     if (!m) continue;
     let y, mo, d;
     if (m[1].length === 4) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+    else if (isNaN(Number(m[1]))) { mo = months[String(m[1]).slice(0,3).toLowerCase()] || 0; d = +m[2]; y = +m[3]; }
     else if (isNaN(Number(m[2]))) { d = +m[1]; mo = months[String(m[2]).slice(0,3).toLowerCase()] || 0; y = +m[3]; if (y < 100) y += 2000; }
     else { d = +m[1]; mo = +m[2]; y = +m[3]; if (y < 100) y += 2000; }
     if (y >= 2000 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
@@ -618,12 +720,26 @@ function parseDate(text) {
 function parseAmount(text) {
   const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const candidates = [];
-  const totalRe = /(total\s*bayar|total|jumlah|grand\s*total|bayar|amount|tagihan|nominal|tunai|cash|debit|subtotal|sub\s*total)\s*[:=]?\s*(rp\s*)?([0-9][0-9.,\s]{2,})/i;
+  // Frasa total yang dipakai berbagai sumber: struk toko/SPBU ("TOTAL"),
+  // mutasi bank ("Nominal Transfer"), dan belanja online ("Total Harga",
+  // "Total Belanja", "Total Pembayaran"). Skor dibuat bertingkat supaya
+  // TOTAL selalu menang dari TUNAI (uang yang diserahkan) dan SUBTOTAL.
+  const totalRe = /(grand\s*total|total\s*(?:harga|belanja|pembayaran|tagihan|bayar|semua)|total|jumlah\s*(?:dibayar|bayar|tagihan|harga)?|bayar|amount|tagihan|nominal|tunai|cash|debit|subtotal|sub\s*total)\s*[:=]?\s*(rp\s*)?([0-9][0-9.,\s]{2,})/i;
   for (const line of lines) {
     const m = line.match(totalRe);
     if (m) {
       const n = normalizeNumber(m[3]);
-      if (n >= 100 && n <= 1000000000) candidates.push({ n, score: 120 + (/(grand\s*total|total\s*bayar|jumlah|nominal|bayar)/i.test(m[1]) ? 20 : 0) });
+      if (n < 100 || n > 1000000000) continue;
+      const label = m[1].toLowerCase();
+      let score = 120;
+      if (/grand\s*total|total\s*(harga|belanja|pembayaran|tagihan|bayar|semua)|jumlah\s*(dibayar|bayar)|nominal/.test(label)) {
+        score = 140;
+      } else if (/^(total|jumlah)\b/.test(label)) {
+        score = 130;
+      } else if (/tunai|cash|debit/.test(label)) {
+        score = 110;
+      }
+      candidates.push({ n, score });
     }
   }
   const moneyRe = /(rp\s*)?([0-9]{1,3}(?:[.,\s][0-9]{3})+(?:[.,]\d{2})?|[0-9]{4,})/gi;
@@ -631,7 +747,14 @@ function parseAmount(text) {
   const allText = String(text || '');
   while ((m = moneyRe.exec(allText))) {
     const n = normalizeNumber(m[2]);
-    if (n >= 500 && n <= 1000000000) candidates.push({ n, score: n > 100000 ? 8 : 2 });
+    if (n < 500 || n > 1000000000) continue;
+    let score = n > 100000 ? 8 : 2;
+    // Uang kembali bukan total belanja; turunkan skornya.
+    const lineStart = allText.lastIndexOf('\n', m.index) + 1;
+    const lineEnd = allText.indexOf('\n', m.index);
+    const line = allText.slice(lineStart, lineEnd < 0 ? undefined : lineEnd);
+    if (/kembali|change/i.test(line)) score -= 5;
+    candidates.push({ n, score });
   }
   if (!candidates.length) return 0;
   candidates.sort((a, b) => b.score - a.score || b.n - a.n);
@@ -641,7 +764,7 @@ function parseAmount(text) {
 function parseMerchant(text) {
   const rawLines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const lines = rawLines.map((l) => l.replace(/[^\p{L}\p{N}\s&.'\-]/gu, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const skip = /^(struk|receipt|nota|invoice|bon|kasir|cashier|no\.|telp|phone|alamat|jl\.|jalan|tanggal|date|waktu|time|npwp|www\.|http|terima kasih|thank|bukti|transfer|berhasil|sukses|bank|bsi|bca|bri|bni|mandiri|cimb|muamalat|permata|danamon|ocbc|btpn)/i;
+  const skip = /^(struk|receipt|nota|invoice|bon|kasir|cashier|no\.|telp|phone|alamat|jl\.|jalan|tanggal|date|waktu|time|npwp|www\.|http|terima kasih|thank|bukti|transfer|berhasil|sukses|bank|bsi|bca|bri|bni|mandiri|cimb|muamalat|permata|danamon|ocbc|btpn|spbu|pertamina|shell|vivo|bp|tokopedia|shopee|bukalapak|lazada|blibli|indomaret|alfamart)/i;
   const labelRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|ke|kepada|nama|merchant|toko|nama\s*toko)\s*[:\-]\s*(.+)$/i;
   const labelOnlyRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|ke|kepada|merchant|toko|nama\s*toko)$/i;
   const labelStartRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan)\b/i;
@@ -696,7 +819,8 @@ function parseMerchant(text) {
     if (skip.test(line)) continue;
     if (/\bby\s+(bsi|bca|bri|bni|mandiri|blu|jago)\b/i.test(line)) continue;
     if (/^\d+[\/\-\.\s\d:]*$/.test(line)) continue;
-    if (/^(total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima)/i.test(line)) continue;
+    if (/^(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)\b/i.test(line)) continue;
+    if (/^(total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima|produk|product|volume|harga|nozzle|petugas|liter|ongkir|pengiriman|metode|ringkasan)/i.test(line)) continue;
     const letters = (line.match(/\p{L}/gu) || []).length;
     if (letters < 3) continue;
     return line;

@@ -20,6 +20,11 @@ import { formatRupiah } from "../lib/format";
 import { DEBT_DIRECTIONS } from "../lib/debts";
 import { detectDebtKeyword } from "../lib/debtKeywords";
 import { missingTransactionFields } from "../lib/transactionForm";
+import {
+  loadPosTemplates,
+  mergePosTemplates,
+  rememberPosTemplate,
+} from "../lib/posTemplates";
 import { EDITABLE_CATEGORIES } from "../lib/transactionEdit";
 import { registerBackHandler } from "../lib/backStack";
 import CategoryIcon from "./CategoryIcon";
@@ -36,6 +41,7 @@ const expenseCategories = [
   "tagihan",
   "hiburan",
   "kesehatan",
+  "lainnya",
 ];
 
 const quickAmounts = [10_000, 25_000, 50_000, 100_000];
@@ -66,6 +72,9 @@ export default function AddTransactionSheet({
   const [amountDigits, setAmountDigits] = useState("");
   const [name, setName] = useState("");
   const [pos, setPos] = useState("");
+  const [storedPosTemplates, setStoredPosTemplates] = useState(() =>
+    loadPosTemplates(),
+  );
   const [category, setCategory] = useState("makan");
   const [account, setAccount] = useState(accounts[0]?.bank ?? "");
   const [dateValue, setDateValue] = useState(toDateInputValue(new Date()));
@@ -96,10 +105,18 @@ export default function AddTransactionSheet({
   );
   const debtMeta = DEBT_DIRECTIONS[debtRoute] ?? null;
 
+  // Template pos: yang pernah diketik/disimpan pengguna ditambah pos dari
+  // transaksi lama. Urut paling baru dipakai di depan.
   const posOptions = useMemo(
-    () => [...new Set(transactions.map((item) => item.pos).filter(Boolean))].sort(),
-    [transactions],
+    () => mergePosTemplates(storedPosTemplates, transactions),
+    [storedPosTemplates, transactions],
   );
+  const visiblePosTemplates = posOptions.slice(0, 8);
+
+  function rememberCurrentPos() {
+    const value = pos.trim();
+    if (value) setStoredPosTemplates(rememberPosTemplate(value));
+  }
 
   const recentTemplates = useMemo(() => {
     const seen = new Set();
@@ -333,6 +350,7 @@ export default function AddTransactionSheet({
         return;
       }
 
+      rememberCurrentPos();
       onUpdated?.(updated);
       return;
     }
@@ -353,6 +371,7 @@ export default function AddTransactionSheet({
         return;
       }
 
+      rememberCurrentPos();
       onDebtSaved?.(debt);
       return;
     }
@@ -372,6 +391,7 @@ export default function AddTransactionSheet({
       return;
     }
 
+    rememberCurrentPos();
     onSaved?.(transaction);
   }
 
@@ -587,6 +607,7 @@ export default function AddTransactionSheet({
                 setPos(event.target.value);
                 setError("");
               }}
+              onBlur={rememberCurrentPos}
               maxLength={60}
               list="tx-pos-options"
               autoComplete="off"
@@ -598,6 +619,36 @@ export default function AddTransactionSheet({
                 <option key={option} value={option} />
               ))}
             </datalist>
+            {visiblePosTemplates.length > 0 && (
+              <div className="mt-2.5">
+                <p className="text-[9px] font-medium uppercase tracking-[0.1em] text-slate-500">
+                  Sering dipakai
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {visiblePosTemplates.map((option) => {
+                    const active = pos.trim().toLowerCase() === option.toLowerCase();
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => {
+                          setPos(option);
+                          setError("");
+                        }}
+                        aria-pressed={active}
+                        className={`max-w-full truncate rounded-full border px-2.5 py-1 text-[10.5px] font-medium transition active:scale-[0.97] ${
+                          active
+                            ? "border-sky-200/30 bg-sky-300/[0.12] text-sky-100"
+                            : "border-white/[0.09] bg-white/[0.03] text-slate-300 hover:border-sky-200/25 hover:text-white"
+                        }`}
+                      >
+                        {option}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-4">

@@ -52,6 +52,7 @@ export const expenseCategories = [
   "tagihan",
   "hiburan",
   "kesehatan",
+  "lainnya",
 ];
 
 export const SAMPLE_CSV = [

@@ -45,6 +45,12 @@ export const categoryMeta = {
     soft: "rgba(123, 231, 199, 0.11)",
     bar: "linear-gradient(90deg, #50DDB7, #A9F5DE)",
   },
+  lainnya: {
+    label: "Lain-lain",
+    accent: "#C4B5FD",
+    soft: "rgba(196, 181, 253, 0.11)",
+    bar: "linear-gradient(90deg, #A78BFA, #DDD6FE)",
+  },
   hutang: {
     label: "Hutang & Piutang",
     accent: "#FFCE8F",

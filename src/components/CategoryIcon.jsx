@@ -5,6 +5,7 @@ import {
   Film,
   HeartPulse,
   Receipt,
+  Shapes,
   ShoppingBag,
 } from "lucide-react";
 
@@ -15,6 +16,7 @@ const iconMap = {
   tagihan: Receipt,
   hiburan: Film,
   kesehatan: HeartPulse,
+  lainnya: Shapes,
   pemasukan: ArrowDownLeft,
 };
 

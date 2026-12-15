@@ -108,7 +108,7 @@ test("pixels are sent as grayscale PGM, not a JPEG to decode inside wasm", () =>
 test("recognize() gets a PGM buffer from decoded pixels", () => {
   const src = readFileSync("src/lib/receiptOcr.js", "utf8");
   assert.match(src, /worker\.recognize\(payload\)/);
-  assert.match(src, /grayscalePgm\(\{ data, width: w, height: h \}\)/);
+  assert.match(src, /grayscalePgm\(\{ data, width: outWidth, height: outHeight \}\)/);
   assert.doesNotMatch(src, /canvas\.toBlob/);
   assert.doesNotMatch(src, /return file;/);
 });
@@ -182,6 +182,106 @@ test("transfer receipts use the recipient name, not the page header", () => {
   assert.equal(parsed.date.getFullYear(), 2026);
   assert.equal(parsed.date.getMonth(), 11);
   assert.equal(parsed.date.getDate(), 14);
+});
+
+test("SPBU receipts use TOTAL, not the price per liter", () => {
+  const text = [
+    "SPBU 34.123.45",
+    "PERTAMINA RETAIL",
+    "15/12/2026 08:52:10",
+    "NOZZLE 1 PETUGAS BUDI",
+    "PRODUK PERTALITE",
+    "HARGA/LITER RP13.500",
+    "VOLUME 7.407 LITER",
+    "TOTAL RP100.000",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.amount, 100000);
+  assert.equal(parsed.name, "");
+  assert.equal(parsed.date.getFullYear(), 2026);
+  assert.equal(parsed.date.getMonth(), 11);
+  assert.equal(parsed.date.getDate(), 15);
+});
+
+test("online shopping receipts use Total Bayar/Harga and US-style dates", () => {
+  const text = [
+    "Tokopedia",
+    "Des 15, 2026 09:14",
+    "Total Harga Rp157.500",
+    "Ongkir Rp10.000",
+    "Total Bayar Rp167.500",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.amount, 167500);
+  assert.equal(parsed.name, "");
+  assert.equal(parsed.date.getFullYear(), 2026);
+  assert.equal(parsed.date.getMonth(), 11);
+  assert.equal(parsed.date.getDate(), 15);
+});
+
+test("store receipts prefer TOTAL over TUNAI and KEMBALI", () => {
+  const text = [
+    "TOKO MAKMUR",
+    "15/12/2026",
+    "TOTAL Rp55.000",
+    "TUNAI Rp100.000",
+    "KEMBALI Rp45.000",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.amount, 55000);
+  // Baris "TOKO MAKMUR" dibaca sebagai label toko + nama "MAKMUR".
+  assert.equal(parsed.name, "MAKMUR");
+});
+
+test("dark screenshots are inverted before OCR", () => {
+  // Latar gelap dengan teks putih di tengah (gaya aplikasi bank/belanja).
+  const grays = [0, 0, 0, 0, 255, 0, 0, 0, 0];
+  const data = new Uint8ClampedArray(grays.length * 4);
+  grays.forEach((gray, index) => {
+    data[index * 4] = gray;
+    data[index * 4 + 1] = gray;
+    data[index * 4 + 2] = gray;
+    data[index * 4 + 3] = 255;
+  });
+
+  const pgm = grayscalePgm({ data, width: 3, height: 3 });
+  const header = "P5\n3 3\n255\n";
+  const body = [...pgm.slice(header.length)];
+  assert.equal(body[4], 0, "teks terang menjadi gelap");
+  assert.equal(body[0], 255, "latar gelap menjadi terang");
+});
+
+test("faded thermal receipts get their contrast stretched", () => {
+  const width = 10;
+  const height = 10;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    const gray = i < 10 ? 120 : 200;
+    data[i * 4] = gray;
+    data[i * 4 + 1] = gray;
+    data[i * 4 + 2] = gray;
+    data[i * 4 + 3] = 255;
+  }
+
+  const pgm = grayscalePgm({ data, width, height });
+  const header = `P5\n${width} ${height}\n255\n`;
+  const body = pgm.slice(header.length);
+  assert.equal(body[0], 0);
+  assert.equal(body[width * height - 1], 255);
+});
+
+test("scan retries rotated upright when the first read finds nothing", () => {
+  const src = readFileSync("src/lib/receiptOcr.js", "utf8");
+  assert.match(src, /imageOrientation: 'from-image'/);
+  assert.match(src, /rotate: 180/);
+  assert.match(src, /rotate: 90/);
+  assert.match(src, /imageToPgm\(decoded, plan\.maxDim, plan\.rotate/);
+  // Nama dari rotasi yang salah bisa berupa kata sampah; lanjutkan rotasi
+  // selama nominal belum ditemukan.
+  assert.match(src, /if \(!parsed\.amount\) \{/);
 });
 
 test("wasm aborts get a memory hint plus the original cause", () => {
