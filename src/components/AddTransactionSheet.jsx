@@ -293,7 +293,17 @@ export default function AddTransactionSheet({
     setScanStatus(source === "camera" ? "Membuka kamera..." : "Membuka galeri...");
     setError("");
     try {
-      const dataUrl = await pickPhotoDataUrl(source);
+      const stageText = {
+        received: "Menghubungi pemilih foto...",
+        gallery_opened: "Pemilih foto dibuka, pilih foto struk...",
+        camera_opened: "Kamera dibuka, ambil foto struk...",
+        result: "Foto diterima, memproses...",
+        processing: "Foto diterima, memproses...",
+      };
+      const dataUrl = await pickPhotoDataUrl(source, (stage) => {
+        const label = stageText[stage];
+        if (label) setScanStatus(label);
+      });
       if (dataUrl) {
         await runScan(dataUrl);
       } else {
@@ -309,7 +319,7 @@ export default function AddTransactionSheet({
       // pemilih file bawaan WebView daripada berhenti tanpa respon.
       if (
         error?.code === "PICKER_TIMEOUT" ||
-        /not implemented|unable to find plugin|No method found|tidak merespons/i.test(message)
+        /not implemented|unable to find plugin|No method found|tidak merespons|gagal disiapkan/i.test(message)
       ) {
         fileRef.current?.click();
         return;

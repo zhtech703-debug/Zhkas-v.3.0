@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.util.Log;
 
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -44,16 +45,17 @@ import java.util.function.Consumer;
  * diubah ke JPEG di sini, jadi WebView tidak pernah menerima format yang
  * tidak bisa dibukanya.</p>
  *
- * <p>Mekanisme activity-result sengaja meniru LegacyCameraFlow bawaan
- * Capacitor yang terbukti berjalan: launcher didaftarkan pada activity saat
- * dipanggil (di UI thread) dan mendapat panggilan aktif lewat field, bukan
- * lewat registry savedCall/@ActivityCallback. Pemilihan sumber foto
+ * <p>Mekanisme activity-result sengaja meniru jalur resmi Capacitor:
+ * launcher didaftarkan sekali di {@link #load()} lewat
+ * bridge.registerForActivityResult, panggilan aktif diterima lewat field,
+ * dan hasil selalu dikirim di UI thread. Pemilihan sumber foto
  * (galeri/kamera) dilakukan dari JavaScript, jadi tidak ada dialog native
  * yang perlu ditampilkan dari thread latar plugin.</p>
  */
 @CapacitorPlugin(name = "ReceiptPicker")
 public class ReceiptPickerPlugin extends Plugin {
 
+    private static final String TAG = "ReceiptPicker";
     private static final int DEFAULT_MAX_DIMENSION = 2000;
     private static final int DEFAULT_QUALITY = 88;
     private static final int MAX_SAMPLE_SIZE = 64;
@@ -62,14 +64,46 @@ public class ReceiptPickerPlugin extends Plugin {
     private int quality = DEFAULT_QUALITY;
     private File pendingCameraFile;
     private PluginCall pendingCall;
-    private ActivityResultLauncher<Intent> pendingLauncher;
+    private String pendingSource;
+    private ActivityResultLauncher<Intent> pickerLauncher;
 
     private interface StreamFactory {
         InputStream open() throws IOException;
     }
 
+    /**
+     * Daftarkan launcher satu kali saat plugin dimuat (activity masih CREATED),
+     * lewat jalur resmi Capacitor. Mendaftarkan launcher baru pada activity
+     * yang sudah RESUMED terbukti tidak membuka pemilih apa pun di perangkat
+     * pengguna dan membuat panggilan menggantung tanpa error.
+     */
+    @Override
+    public void load() {
+        super.load();
+        try {
+            pickerLauncher = getBridge().registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    String source = pendingSource;
+                    pendingSource = null;
+                    Log.d(TAG, "result source=" + source + " code=" + result.getResultCode());
+                    if ("camera".equals(source)) {
+                        onCameraResult(result);
+                    } else {
+                        onGalleryResult(result);
+                    }
+                }
+            );
+            Log.d(TAG, "launcher registered");
+        } catch (Throwable ex) {
+            pickerLauncher = null;
+            Log.e(TAG, "register launcher failed", ex);
+        }
+    }
+
     @PluginMethod
     public void pick(final PluginCall call) {
+        notifyStage("received");
         maxDimension = clamp(call.getInt("maxDimension", DEFAULT_MAX_DIMENSION), 800, 4000);
         quality = clamp(call.getInt("quality", DEFAULT_QUALITY), 50, 100);
 
@@ -84,24 +118,32 @@ public class ReceiptPickerPlugin extends Plugin {
 
     private void launchGallery(final PluginCall call) {
         pendingCall = call;
+        pendingSource = "gallery";
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        postToUi(() -> launchForResult(intent, this::onGalleryResult, () -> {
+        postToUi(() -> {
+            if (launchPicker(intent)) {
+                notifyStage("gallery_opened");
+                return;
+            }
             Intent fallback = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
             fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            launchForResult(fallback, this::onGalleryResult, () -> {
-                PluginCall pending = takePendingCall();
-                if (pending != null) {
-                    pending.reject("Tidak ada aplikasi galeri yang tersedia", "NO_GALLERY_APP");
-                }
-            });
-        }));
+            if (launchPicker(fallback)) {
+                notifyStage("gallery_opened");
+                return;
+            }
+            PluginCall pending = takePendingCall();
+            if (pending != null) {
+                rejectOnUi(pending, "Tidak ada aplikasi galeri yang tersedia", "NO_GALLERY_APP");
+            }
+        });
     }
 
     private void launchCamera(final PluginCall call) {
         pendingCall = call;
+        pendingSource = "camera";
         try {
             File dir = new File(getContext().getCacheDir(), "receipt-picker");
             //noinspection ResultOfMethodCallIgnored
@@ -145,46 +187,30 @@ public class ReceiptPickerPlugin extends Plugin {
                 }
                 return;
             }
-            launchForResult(intent, this::onCameraResult, () -> {
-                PluginCall pending = takePendingCall();
-                cleanupPendingCameraFile();
-                if (pending != null) {
-                    pending.reject("Kamera tidak bisa dibuka", "NO_CAMERA_APP");
-                }
-            });
+            if (launchPicker(intent)) {
+                notifyStage("camera_opened");
+                return;
+            }
+            PluginCall pending = takePendingCall();
+            cleanupPendingCameraFile();
+            if (pending != null) {
+                rejectOnUi(pending, "Kamera tidak bisa dibuka", "NO_CAMERA_APP");
+            }
         });
     }
 
-    /**
-     * Daftarkan launcher pada activity (harus di UI thread) lalu luncurkan.
-     * Callback hasil menerima panggilan aktif lewat {@link #takePendingCall()}.
-     */
-    private void launchForResult(Intent intent, Consumer<ActivityResult> onResult, Runnable onLaunchFailed) {
-        AppCompatActivity activity = getActivity();
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            onLaunchFailed.run();
-            return;
+    private boolean launchPicker(Intent intent) {
+        if (pickerLauncher == null) {
+            Log.e(TAG, "launchPicker: launcher belum terdaftar");
+            return false;
         }
         try {
-            pendingLauncher = activity.registerForActivityResult(
-                new ActivityResultContracts.StartActivityForResult(),
-                result -> {
-                    ActivityResultLauncher<Intent> launcher = pendingLauncher;
-                    pendingLauncher = null;
-                    if (launcher != null) {
-                        launcher.unregister();
-                    }
-                    onResult.accept(result);
-                }
-            );
-            pendingLauncher.launch(intent);
-        } catch (RuntimeException ex) {
-            ActivityResultLauncher<Intent> launcher = pendingLauncher;
-            pendingLauncher = null;
-            if (launcher != null) {
-                launcher.unregister();
-            }
-            onLaunchFailed.run();
+            pickerLauncher.launch(intent);
+            Log.d(TAG, "launch ok: " + intent.getAction());
+            return true;
+        } catch (Throwable ex) {
+            Log.e(TAG, "launch failed", ex);
+            return false;
         }
     }
 
@@ -193,6 +219,7 @@ public class ReceiptPickerPlugin extends Plugin {
         if (call == null) {
             return;
         }
+        notifyStage("result");
         Uri uri = null;
         if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
             uri = result.getData().getData();
@@ -214,6 +241,7 @@ public class ReceiptPickerPlugin extends Plugin {
             cleanupPendingCameraFile();
             return;
         }
+        notifyStage("result");
         if (result.getResultCode() != Activity.RESULT_OK) {
             cleanupPendingCameraFile();
             rejectOnUi(call, "cancelled", "CANCELLED");
@@ -246,6 +274,7 @@ public class ReceiptPickerPlugin extends Plugin {
 
     private void processAsync(final PluginCall call, final StreamFactory factory, final Uri sourceUri) {
         new Thread(() -> {
+            notifyStage("processing");
             try {
                 Bitmap bitmap = decodeDownsampled(factory);
                 if (bitmap == null) {
@@ -377,7 +406,18 @@ public class ReceiptPickerPlugin extends Plugin {
     private PluginCall takePendingCall() {
         PluginCall call = pendingCall;
         pendingCall = null;
+        pendingSource = null;
         return call;
+    }
+
+    /** Kabari JavaScript tentang tahap yang sedang berjalan (untuk teks status). */
+    private void notifyStage(String stage) {
+        try {
+            JSObject data = new JSObject();
+            data.put("stage", stage);
+            notifyListeners("pickStage", data);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void postToUi(Runnable runnable) {

@@ -14,6 +14,8 @@
  */
 
 let receiptPickerPromise = null;
+let stageHandler = null;
+let stageListenerReady = false;
 
 const PICK_TIMEOUT_MS = 120000;
 
@@ -46,8 +48,27 @@ export function isPickerCancel(error) {
   );
 }
 
-export async function pickPhotoDataUrl(source = "gallery") {
+export async function pickPhotoDataUrl(source = "gallery", onStage) {
   const picker = await loadReceiptPicker();
+
+  // Plugin melaporkan tahapnya ("received", "gallery_opened", "result", ...)
+  // supaya teks status berhenti di titik yang sebenarnya bila ada masalah.
+  if (!stageListenerReady) {
+    stageListenerReady = true;
+    try {
+      await picker.addListener("pickStage", (event) => {
+        try {
+          stageHandler?.(event?.stage);
+        } catch {
+          // Status bersifat diagnostik; abaikan kegagalan handler.
+        }
+      });
+    } catch {
+      // Listener tidak tersedia: pengambilan foto tetap berjalan.
+    }
+  }
+  stageHandler = typeof onStage === "function" ? onStage : null;
+
   const pickPromise = picker.pick({
     source: source === "camera" ? "camera" : "gallery",
     maxDimension: 2000,
@@ -70,5 +91,6 @@ export async function pickPhotoDataUrl(source = "gallery") {
     return photo?.dataUrl || null;
   } finally {
     clearTimeout(timer);
+    stageHandler = null;
   }
 }
