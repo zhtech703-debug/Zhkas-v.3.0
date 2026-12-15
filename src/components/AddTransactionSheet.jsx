@@ -218,7 +218,8 @@ export default function AddTransactionSheet({
       let filled = 0;
       let futureDate = false;
       if (parsed.amount > 0) { setAmountDigits(String(parsed.amount)); filled++; }
-      if (parsed.name && !name.trim()) { setName(parsed.name); filled++; }
+      const merchantName = parsed.merchantName || parsed.name;
+      if (merchantName && !name.trim()) { setName(merchantName); filled++; }
       if (parsed.date) {
         // Jam perangkat bisa meleset, jadi tanggal struk yang "di masa depan"
         // dijepit ke hari ini supaya form tidak terkunci validasi tanggal.
@@ -230,9 +231,26 @@ export default function AddTransactionSheet({
         }
         filled++;
       }
+      // Kategori dari jenis struk (belanja/transport/makan/lainnya)
+      // sebagai saran auto-fill; pengguna tetap bisa mengubahnya.
+      if (parsed.categoryKey) {
+        setCategory(parsed.categoryKey);
+        filled++;
+      }
       if (!account) setAccount(accounts[0]?.bank ?? "");
       if (!note.trim()) {
-        const nextNote = (parsed.note || (parsed.name ? `Scan struk: ${parsed.name}` : "")).trim();
+        const parts = [];
+        if (parsed.note) parts.push(parsed.note);
+        else if (merchantName) parts.push(`Scan struk: ${merchantName}`);
+        if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+          const itemText = parsed.items.slice(0, 3).map((it) => it?.name).filter(Boolean).join(", ");
+          if (itemText && !parts.join(" ").includes(itemText)) parts.push(itemText);
+        }
+        if (parsed.paymentMethod && parsed.paymentMethod !== "Lainnya") {
+          parts.push(`Bayar: ${parsed.paymentMethod}`);
+        }
+        if (parsed.referenceNumber) parts.push(`Ref: ${parsed.referenceNumber}`);
+        const nextNote = parts.join(" · ").trim();
         if (nextNote) setNote(nextNote.slice(0, 120));
       }
       if (type !== "expense") setType("expense");

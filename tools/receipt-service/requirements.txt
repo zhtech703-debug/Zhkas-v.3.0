@@ -1,0 +1,5 @@
+# Hanya untuk mode OCR offline desktop (OpenCV + pytesseract).
+# Server HTTP dan text-parser hanya memakai stdlib.
+opencv-python
+pytesseract
+pillow

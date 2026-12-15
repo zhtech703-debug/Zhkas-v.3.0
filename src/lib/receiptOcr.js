@@ -700,18 +700,6 @@ function imageToPgm(decoded, maxDim, rotate = 0) {
   return pgm;
 }
 
-// Diagnostik sementara: log teks mentah OCR + hasil parsing agar
-// ketidakakuratan parser bisa dibandingkan kata per kata lewat logcat.
-// Hapus setelah diagnosis selesai.
-function logOcrDebug(text, parsed) {
-  try {
-    console.log('ZHOCR_PARSED ' + JSON.stringify(parsed));
-    String(text || '')
-      .split(/\r?\n/)
-      .forEach((line) => console.log('ZHOCR>> ' + line));
-  } catch {}
-}
-
 /**
  * Baca struk dari File, Blob, atau data URL.
  *
@@ -769,7 +757,6 @@ export async function recognizeReceipt(source, onProgress) {
         const { data } = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
         const text = String(data?.text || '');
         const parsed = parseReceiptText(text);
-        logOcrDebug(text, parsed);
 
         if (!parsed.amount) {
           if (!best || text.trim().length > best.text.trim().length) {
@@ -786,7 +773,6 @@ export async function recognizeReceipt(source, onProgress) {
               const retry = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
               const retryText = String(retry.data?.text || '');
               const retryParsed = parseReceiptText(retryText);
-              logOcrDebug(retryText, retryParsed);
               if (retryParsed.amount) {
                 await disposeWorker();
                 return { text: retryText, parsed: retryParsed };
@@ -980,6 +966,15 @@ function parseMerchant(text) {
     if (/^(pel\.|pelanggan|sales|member|customer|total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima|produk|product|volume|harga|nozzle|petugas|liter|ongkir|pengiriman|metode|ringkasan)/i.test(line)) continue;
     const letters = (line.match(/\p{L}/gu) || []).length;
     if (letters < 3) continue;
+    // Fragmen sampah hasil crop (sisa latar di tepi kertas) sering lolos
+    // sebagai baris pendek acak ("Wa A", "Nr 1 3 LIAN 122229"). Baris nama
+    // asli punya kata-kata panjang dan tidak mengandung deretan angka
+    // panjang (nomor struk) maupun label meta (Kasir/Pel./Sales/Member).
+    if (/\d{5,}/.test(line)) continue;
+    if (/\b(kasir|pel|pelanggan|sales|member|customer)\b/i.test(line)) continue;
+    const alphaWords = line.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+    const longWords = alphaWords.filter((w) => (w.match(/\p{L}/gu) || []).length >= 3).length;
+    if (longWords < Math.ceil(alphaWords.length / 2)) continue;
     return line;
   }
   return '';
@@ -1005,11 +1000,257 @@ function parseNote(text) {
   return '';
 }
 
+// --- Parser terstruktur (port dari receipt_scanner.py: parse_receipt_text) ---
+// Skema mengikuti ReceiptData python, dengan categoryKey dipetakan ke kunci
+// kategori aplikasi (src/data.js categoryMeta). Field lama
+// {amount, date, name, note} tetap dipertahankan untuk kompatibilitas.
+
+const RECEIPT_TYPE_KEYWORDS = {
+  spbu: ["pertamina", "spbu", "shell", "bp-akr", "vivo", "pertalite", "pertamax", "solar", "biosolar", "dexlite", "pertamina dex", "liter", "ltr", "pompa", "nozzle", "bbm", "v-power", "revvo"],
+  bank: ["bca", "bri", "mandiri", "bni", "bsi", "cimb", "danamon", "permata", "btn", "bank jago", "seabank", "ocbc", "panin", "maybank", "mega", "transfer", "tarik tunai", "setor tunai", "pembayaran", "top up", "briva", "virtual account", "bi-fast", "bifast", "qris", "edc", "atm", "no. ref", "no ref", "referensi", "biaya admin", "saldo", "gopay", "ovo", "dana", "shopeepay", "linkaja", "livin", "brimo"],
+  // "ppn/tunai/kembali" sengaja dikeluarkan dari daftar supermarket
+  // (penyimpangan dari python): itu kata pembayaran generik yang muncul
+  // di semua jenis struk dan membuat restoran selalu kalah skor.
+  // "shopee" ditambahkan untuk struk titik pickup/online.
+  supermarket: ["indomaret", "alfamart", "alfamidi", "superindo", "hypermart", "transmart", "lotte mart", "lottemart", "carrefour", "hero", "ranch market", "farmers market", "lawson", "circle k", "familymart", "yogya", "borma", "tiptop", "hari hari", "naga swalayan", "swalayan", "minimarket", "supermarket", "toko", "mart", "shopee"],
+  restoran: ["restoran", "resto", "cafe", "kafe", "coffee", "kopi", "warung", "kedai", "bakery", "bistro", "kfc", "mcdonald", "hokben", "solaria", "starbucks", "janji jiwa", "fore", "mixue", "gacoan", "pb1", "service charge", "dine in", "take away", "meja", "table"],
+};
+
+const RECEIPT_CATEGORY = {
+  supermarket: { label: "Belanja Harian", key: "belanja" },
+  spbu: { label: "Transportasi & BBM", key: "transport" },
+  bank: { label: "Transfer & Perbankan", key: "lainnya" },
+  restoran: { label: "Makanan & Minuman", key: "makan" },
+  lainnya: { label: "Belanja Lainnya", key: "lainnya" },
+};
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const keywordReCache = new Map();
+// Kata kunci dicocokkan dengan batas kata supaya "dana" tidak ikut
+// terdeteksi di dalam "Sederhana"/"Finanda" (bug substring versi python).
+function kwPresent(lower, kw) {
+  let re = keywordReCache.get(kw);
+  if (!re) {
+    re = new RegExp(`(^|[^a-z])${escapeRegExp(kw)}([^a-z]|$)`);
+    keywordReCache.set(kw, re);
+  }
+  return re.test(lower);
+}
+
+function detectReceiptType(text) {
+  const lower = String(text || '').toLowerCase();
+  const scores = { spbu: 0, bank: 0, supermarket: 0, restoran: 0 };
+  for (const kw of RECEIPT_TYPE_KEYWORDS.spbu) if (kwPresent(lower, kw)) scores.spbu += 2;
+  for (const kw of RECEIPT_TYPE_KEYWORDS.bank) if (kwPresent(lower, kw)) scores.bank += 2;
+  for (const kw of RECEIPT_TYPE_KEYWORDS.supermarket) if (kwPresent(lower, kw)) scores.supermarket += 1;
+  for (const kw of RECEIPT_TYPE_KEYWORDS.restoran) if (kwPresent(lower, kw)) scores.restoran += 1;
+  if (["pertamina", "spbu", "pertalite", "pertamax", "dexlite", "shell"].some((k) => kwPresent(lower, k))) scores.spbu += 5;
+  if (["transfer", "tarik tunai", "briva", "virtual account", "bi-fast", "resi atm"].some((k) => kwPresent(lower, k))) scores.bank += 5;
+  if (["indomaret", "alfamart", "alfamidi", "superindo", "hypermart"].some((k) => kwPresent(lower, k))) scores.supermarket += 5;
+  let best = "lainnya";
+  let bestScore = 0;
+  for (const t of ["spbu", "bank", "supermarket", "restoran"]) {
+    if (scores[t] > bestScore) {
+      best = t;
+      bestScore = scores[t];
+    }
+  }
+  return best;
+}
+
+function detectPaymentMethod(text) {
+  const lower = String(text || '').toLowerCase();
+  if (/\bqris\b/.test(lower)) return "QRIS";
+  if (/\b(gopay|ovo|dana|shopeepay|linkaja)\b/.test(lower) || /e-wallet/.test(lower)) return "E-Wallet";
+  if (/\b(transfer|bi-fast|virtual\s+account)\b/.test(lower) || /\bva\b/.test(lower)) return "Transfer";
+  if (/\b(debit|flazz|brizzi|e-money|tapcash)\b/.test(lower)) return "Debit";
+  if (/\b(kredit|credit|visa|mastercard)\b/.test(lower)) return "Kredit";
+  if (/\b(tunai|cash|kembali)\b/.test(lower)) return "Tunai";
+  return "Lainnya";
+}
+
+function parseTimeId(text) {
+  const m = String(text || '').match(/\b([01]?\d|2[0-3])[:.]([0-5]\d)(?:[:.]([0-5]\d))?\b/);
+  if (!m) return null;
+  return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
+}
+
+// Nominal setelah label tertentu; kemunculan terakhir yang dipakai
+// (seperti python). Persen opsional di antara label dan nominal
+// dilewati ("PPN 10% 4.500" -> 4500, bukan 10).
+function extractLabeledAmount(text, labels) {
+  const re = new RegExp(
+    `(?:${labels.join('|')})\\s*(?:\\d+(?:[.,]\\d+)?\\s*%)?\\s*[:=]?\\s*(?:rp\\.?\\s*)?([0-9][0-9.,]*)`,
+    'gi',
+  );
+  const matches = [...String(text || '').matchAll(re)];
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const v = normalizeNumber(matches[i][1]);
+    if (v > 0) return v;
+  }
+  return null;
+}
+
+function extractReferenceNumber(text) {
+  const m = String(text || '').match(
+    /(?:no\.?\s*ref(?:erensi)?|ref\s*no|no\.?\s*struk|no\.?\s*transaksi|trace\s*no)\s*[:=#]?\s*([A-Z0-9\-]{5,30})/i,
+  );
+  return m ? m[1] : null;
+}
+
+function parseDecimalId(raw) {
+  if (!raw) return null;
+  const s = String(raw).replace(/\s/g, '').replace(',', '.');
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function extractItems(lines) {
+  const ignoreWords = [
+    "total", "subtotal", "sub total", "tunai", "cash", "kembali", "change",
+    "ppn", "pajak", "tax", "diskon", "discount", "hemat", "voucher",
+    "debit", "kredit", "qris", "bayar", "qty", "harga",
+  ];
+  const items = [];
+  let prevName = "";
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = lines[i].trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (ignoreWords.some((w) => lower.includes(w))) continue;
+    let m;
+    // Satu baris: "NAMA 2 x 5.000 10.000"
+    if ((m = clean.match(/^([A-Za-z0-9\s.\/\-&]+?)\s+(\d+)\s*[xX*]\s*([\d.,]+)\s+([\d.,]+)$/))) {
+      const tot = normalizeNumber(m[4]);
+      if (tot >= 100) {
+        items.push({ name: m[1].trim(), qty: Number(m[2]), unitPrice: normalizeNumber(m[3]) || null, totalPrice: tot });
+      }
+      prevName = "";
+      continue;
+    }
+    // Baris qty lanjutan dari baris nama sebelumnya:
+    // "BRPBM4Y - BATERAI ..." lalu "1,00 PCS x 240.000,00= 240.000,00".
+    // Baris qty hasil OCR bisa diawali sampah non-digit ("’ 1,00 FCS x ...")
+    // dan satuan bisa salah baca (PCS->FCS), jadi strip sampah di depan
+    // dan terima kata satuan apa pun sebelum "x".
+    const qtyCandidate = clean.replace(/^[^\d]+/, "");
+    if (
+      prevName &&
+      /\p{L}{4,}/u.test(prevName) &&
+      (m = qtyCandidate.match(/^([\d.,]+)\s*(?:[A-Za-z]{0,4}\s*)?[xX*]\s*([\d.,]+)\s*=?\s*([\d.,\s]+)$/i))
+    ) {
+      const tot = normalizeNumber(m[3]);
+      if (tot >= 100) {
+        items.push({ name: prevName, qty: parseDecimalId(m[1]) ?? 1, unitPrice: normalizeNumber(m[2]) || null, totalPrice: tot });
+        prevName = "";
+      }
+      continue;
+    }
+    // Satu baris: "NAMA ... nominal". Fragmen sampah kadang berbentuk
+    // "KATA 1 3 KATA 122229" (dua token angka murni di nama) -> ditolak.
+    if ((m = clean.match(/^([A-Za-z][A-Za-z0-9\s.\/\-&]{2,35})\s+(?:Rp\.?\s*)?([\d.,]{3,12})$/))) {
+      const tot = normalizeNumber(m[2]);
+      const pureDigitTokens = m[1].trim().split(/\s+/).filter((t) => /^\d+$/.test(t)).length;
+      if (tot >= 100 && pureDigitTokens < 2) {
+        items.push({ name: m[1].trim(), qty: 1, unitPrice: tot, totalPrice: tot });
+      }
+      prevName = "";
+      continue;
+    }
+    // Dua baris (khas Indomaret/Alfamart): nama, lalu "2 3.500 7.000"
+    if (i + 1 < lines.length && /^[A-Za-z]/.test(clean)) {
+      const mm = lines[i + 1].trim().match(/^(\d+)\s*[xX*]?\s*([\d.,]+)\s+([\d.,]+)$/);
+      if (mm) {
+        const tot = normalizeNumber(mm[3]);
+        if (tot >= 100) {
+          items.push({ name: clean.slice(0, 50), qty: Number(mm[1]), unitPrice: normalizeNumber(mm[2]) || null, totalPrice: tot });
+        }
+      }
+    }
+    if (/^[A-Za-z]/.test(clean) && clean.length >= 3) prevName = clean;
+    if (items.length >= 20) break;
+  }
+  return items;
+}
+
+function isoDateLocal(dt) {
+  if (!dt) return null;
+  const p = (n) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`;
+}
+
 export function parseReceiptText(text) {
   const clean = String(text || '');
   const amount = parseAmount(clean);
   const date = parseDate(clean);
   const name = parseMerchant(clean);
   const note = parseNote(clean);
-  return { amount, date, name, note };
+
+  const receiptType = detectReceiptType(clean);
+  const categoryInfo = RECEIPT_CATEGORY[receiptType] || RECEIPT_CATEGORY.lainnya;
+  const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+  const subtotal = extractLabeledAmount(clean, [String.raw`sub\s*total`, String.raw`harga\s*jual`, "nominal"]);
+  const tax = extractLabeledAmount(clean, ["ppn", "pb1", "pajak", "tax"]);
+  const discount = extractLabeledAmount(clean, ["diskon", "discount", "potongan", "hemat"]);
+  const adminFee = extractLabeledAmount(clean, [String.raw`biaya\s*admin`, String.raw`admin\s*fee`, String.raw`\badm\b`]);
+
+  let items = [];
+  const metadata = {};
+  if (receiptType === "spbu") {
+    const fuelRaw = (clean.match(/\b(pertalite|pertamax\s*turbo|pertamax|solar|biosolar|dexlite|pertamina\s*dex|v-power|super|revvo\s*\d*)\b/i) || [])[1] || "BBM";
+    const fuelType = fuelRaw.toLowerCase().split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    let liters = null;
+    const lm = clean.match(/(?:volume|liter|qty|jumlah)\s*[:=]?\s*([\d.,]+)\s*(?:l|ltr|liter)?/i)
+      || clean.match(/([\d.,]+)\s*(?:L|LTR|Liter)\b/i);
+    if (lm) liters = parseDecimalId(lm[1]);
+    const pricePerLiter = extractLabeledAmount(clean, [String.raw`harga\s*/?\s*liter`, String.raw`price\s*/?\s*l`, String.raw`harga\s*satuan`]);
+    metadata.fuelType = fuelType;
+    metadata.liters = liters;
+    metadata.pricePerLiter = pricePerLiter;
+    if (amount > 0) {
+      items = [{ name: `BBM ${fuelType}`, qty: liters || 1, unitPrice: pricePerLiter, totalPrice: amount }];
+    }
+  } else if (receiptType === "bank") {
+    const lower = clean.toLowerCase();
+    let txKind = "Transaksi Bank";
+    if (lower.includes("tarik tunai")) txKind = "Tarik Tunai";
+    else if (lower.includes("setor tunai")) txKind = "Setor Tunai";
+    else if (lower.includes("transfer")) txKind = "Transfer";
+    else if (lower.includes("pembayaran") || lower.includes("briva") || lower.includes("virtual account")) txKind = "Pembayaran / VA";
+    else if (lower.includes("top up")) txKind = "Top Up";
+    const rek = clean.match(/(?:ke\s*rekening|tujuan|rek\.?\s*tujuan|no\.?\s*va)\s*[:=]?\s*([0-9*xX\-]{6,25})/i);
+    metadata.transactionKind = txKind;
+    metadata.destinationAccount = rek ? rek[1] : null;
+    if (amount > 0) {
+      items = [{ name: txKind, qty: 1, unitPrice: subtotal ?? amount, totalPrice: amount }];
+    }
+  } else {
+    items = extractItems(lines);
+  }
+
+  return {
+    amount,
+    date,
+    name,
+    note,
+    receiptType,
+    category: categoryInfo.label,
+    categoryKey: categoryInfo.key,
+    merchantName: name,
+    transactionDate: isoDateLocal(date),
+    transactionTime: parseTimeId(clean),
+    subtotal,
+    tax,
+    discount,
+    adminFee,
+    totalAmount: amount,
+    paymentMethod: detectPaymentMethod(clean),
+    referenceNumber: extractReferenceNumber(clean),
+    items,
+    metadata,
+  };
 }
