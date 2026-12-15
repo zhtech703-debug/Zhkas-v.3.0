@@ -17,7 +17,11 @@ let receiptPickerPromise = null;
 let stageHandler = null;
 let stageListenerReady = false;
 
-const PICK_TIMEOUT_MS = 120000;
+// Timeout hanya untuk fase sebelum pemilih terbuka. Begitu galeri/kamera
+// terbuka (stage gallery_opened/camera_opened) timeout dimatikan agar user
+// bebas memilih foto. Jika native tidak merespons sama sekali, otomatis
+// fallback ke pemilih file.
+const PICK_TIMEOUT_MS = 20000;
 
 async function loadReceiptPicker() {
   if (!receiptPickerPromise) {
@@ -49,46 +53,78 @@ export function isPickerCancel(error) {
 }
 
 export async function pickPhotoDataUrl(source = "gallery", onStage) {
-  const picker = await loadReceiptPicker();
-
-  // Plugin melaporkan tahapnya ("received", "gallery_opened", "result", ...)
-  // supaya teks status berhenti di titik yang sebenarnya bila ada masalah.
-  if (!stageListenerReady) {
-    stageListenerReady = true;
-    try {
-      await picker.addListener("pickStage", (event) => {
-        try {
-          stageHandler?.(event?.stage);
-        } catch {
-          // Status bersifat diagnostik; abaikan kegagalan handler.
-        }
-      });
-    } catch {
-      // Listener tidak tersedia: pengambilan foto tetap berjalan.
-    }
-  }
-  stageHandler = typeof onStage === "function" ? onStage : null;
-
-  const pickPromise = picker.pick({
-    source: source === "camera" ? "camera" : "gallery",
-    maxDimension: 2000,
-    quality: 88,
-  });
-
   let timer;
-  const timeout = new Promise((_, reject) => {
+  let rejectTimeout;
+  // Timeout "tidak merespons": hanya untuk fase sebelum pemilih terbuka.
+  // Setelah galeri/kamera terbuka (stage gallery_opened/camera_opened),
+  // timeout dimatikan agar user bebas memilih foto tanpa terputus.
+  const armTimeout = (ms) => {
+    clearTimeout(timer);
     timer = setTimeout(() => {
       const error = new Error(
         "Pemilih foto tidak merespons. Coba lagi, atau pilih foto lewat tombol Pilih foto.",
       );
       error.code = "PICKER_TIMEOUT";
-      reject(error);
-    }, PICK_TIMEOUT_MS);
+      rejectTimeout?.(error);
+    }, ms);
+  };
+  const timeout = new Promise((_, reject) => {
+    rejectTimeout = reject;
+    armTimeout(PICK_TIMEOUT_MS);
   });
 
-  try {
-    const photo = await Promise.race([pickPromise, timeout]);
+  const run = (async () => {
+    const picker = await loadReceiptPicker();
+
+    // Plugin melaporkan tahapnya ("received", "gallery_opened", "result", ...)
+    // supaya teks status berhenti di titik yang sebenarnya bila ada masalah.
+    // PENTING: JANGAN await addListener - di beberapa kondisi ini bisa
+    // menggantung dan akan menahan pick() (gejala: "loading selamanya" tanpa
+    // status berubah). Listener bersifat diagnostik saja.
+    stageHandler = typeof onStage === "function" ? onStage : null;
+    // Ubah status segera dari sisi JS agar tidak menempel di status awal.
+    try {
+      stageHandler?.("calling_native");
+    } catch {
+      // Abaikan.
+    }
+    if (!stageListenerReady) {
+      stageListenerReady = true;
+      try {
+        const pending = picker.addListener?.("pickStage", (event) => {
+          const stage = event?.stage;
+          try {
+            stageHandler?.(stage);
+          } catch {
+            // Status bersifat diagnostik; abaikan kegagalan handler.
+          }
+          // Ada respons native (termasuk "received") = jangan timeout "tidak merespons".
+          if (
+            stage === "received" ||
+            stage === "gallery_opened" ||
+            stage === "camera_opened" ||
+            stage === "result" ||
+            stage === "processing"
+          ) {
+            clearTimeout(timer);
+          }
+        });
+        if (pending && typeof pending.catch === "function") pending.catch(() => {});
+      } catch {
+        // Listener tidak tersedia: pengambilan foto tetap berjalan.
+      }
+    }
+
+    const photo = await picker.pick({
+      source: source === "camera" ? "camera" : "gallery",
+      maxDimension: 2000,
+      quality: 88,
+    });
     return photo?.dataUrl || null;
+  })();
+
+  try {
+    return await Promise.race([run, timeout]);
   } finally {
     clearTimeout(timer);
     stageHandler = null;

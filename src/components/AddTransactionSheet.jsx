@@ -290,11 +290,12 @@ export default function AddTransactionSheet({
     );
     setPhotoSourceOpen(false);
     setScanning(true);
-    setScanStatus(source === "camera" ? "Membuka kamera..." : "Membuka galeri...");
+    setScanStatus("Menghubungi pemilih foto...");
     setError("");
     try {
       const stageText = {
-        received: "Menghubungi pemilih foto...",
+        calling_native: "Menghubungi pemilih foto...",
+        received: "Permintaan diterima, membuka pemilih...",
         gallery_opened: "Pemilih foto dibuka, pilih foto struk...",
         camera_opened: "Kamera dibuka, ambil foto struk...",
         result: "Foto diterima, memproses...",

@@ -46,7 +46,8 @@ test("the JS side calls the local ReceiptPicker plugin with a timeout and stage 
   const src = readFileSync("src/lib/photoInput.js", "utf8");
   assert.match(src, /registerPlugin\("ReceiptPicker"\)/);
   assert.match(src, /source === "camera" \? "camera" : "gallery"/);
-  assert.match(src, /addListener\("pickStage"/);
+  assert.match(src, /addListener\?\.\("pickStage"/);
+  assert.match(src, /stageHandler\?\.\("calling_native"\)/);
   assert.match(src, /PICK_TIMEOUT_MS/);
   assert.doesNotMatch(src, /@capacitor\/camera/);
 });
