@@ -9,20 +9,20 @@ import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
-import androidx.appcompat.app.AlertDialog;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.ByteArrayOutputStream;
@@ -30,6 +30,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.function.Consumer;
 
 /**
  * Picker foto struk khusus ZhKas.
@@ -42,6 +43,13 @@ import java.io.InputStream;
  * yang didukung BitmapFactory (JPEG, PNG, WebP, HEIC pada Android 10+)
  * diubah ke JPEG di sini, jadi WebView tidak pernah menerima format yang
  * tidak bisa dibukanya.</p>
+ *
+ * <p>Mekanisme activity-result sengaja meniru LegacyCameraFlow bawaan
+ * Capacitor yang terbukti berjalan: launcher didaftarkan pada activity saat
+ * dipanggil (di UI thread) dan mendapat panggilan aktif lewat field, bukan
+ * lewat registry savedCall/@ActivityCallback. Pemilihan sumber foto
+ * (galeri/kamera) dilakukan dari JavaScript, jadi tidak ada dialog native
+ * yang perlu ditampilkan dari thread latar plugin.</p>
  */
 @CapacitorPlugin(name = "ReceiptPicker")
 public class ReceiptPickerPlugin extends Plugin {
@@ -53,6 +61,8 @@ public class ReceiptPickerPlugin extends Plugin {
     private int maxDimension = DEFAULT_MAX_DIMENSION;
     private int quality = DEFAULT_QUALITY;
     private File pendingCameraFile;
+    private PluginCall pendingCall;
+    private ActivityResultLauncher<Intent> pendingLauncher;
 
     private interface StreamFactory {
         InputStream open() throws IOException;
@@ -63,106 +73,126 @@ public class ReceiptPickerPlugin extends Plugin {
         maxDimension = clamp(call.getInt("maxDimension", DEFAULT_MAX_DIMENSION), 800, 4000);
         quality = clamp(call.getInt("quality", DEFAULT_QUALITY), 50, 100);
 
-        String source = call.getString("source", "prompt");
-        if ("gallery".equals(source)) {
-            launchGallery(call);
-        } else if ("camera".equals(source)) {
+        String source = call.getString("source", "gallery");
+        if ("camera".equals(source)) {
             launchCamera(call);
         } else {
-            showPrompt(call);
+            // "prompt" tidak lagi ditangani di sini; JS yang memilih sumber.
+            launchGallery(call);
         }
     }
 
-    private void showPrompt(final PluginCall call) {
-        final Activity activity = getActivity();
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            call.reject("Aktivitas tidak tersedia", "NO_ACTIVITY");
-            return;
-        }
-        final String title = call.getString("promptLabelHeader", "Scan struk");
-        final String galleryLabel = call.getString("promptLabelPhoto", "Pilih dari galeri");
-        final String cameraLabel = call.getString("promptLabelPicture", "Ambil foto");
-        final String cancelLabel = call.getString("promptLabelCancel", "Batal");
-        // Capacitor menjalankan @PluginMethod di thread latar "CapacitorPlugins".
-        // AlertDialog.show() dari thread itu tidak pernah terpasang ke layar
-        // (dan tidak melempar error), sehingga panggilan menggantung tanpa
-        // dialog maupun pesan. Dialog wajib ditampilkan di UI thread.
-        Runnable showDialog = () -> {
-            try {
-                new AlertDialog.Builder(activity)
-                    .setTitle(title)
-                    .setItems(new CharSequence[]{galleryLabel, cameraLabel}, (dialog, which) -> {
-                        if (which == 0) {
-                            launchGallery(call);
-                        } else {
-                            launchCamera(call);
-                        }
-                    })
-                    .setNegativeButton(cancelLabel, (dialog, which) -> call.reject("cancelled", "CANCELLED"))
-                    .setOnCancelListener(dialog -> call.reject("cancelled", "CANCELLED"))
-                    .show();
-            } catch (RuntimeException ex) {
-                call.reject("Tidak bisa menampilkan pilihan foto: " + ex.getMessage(), "PICKER_FAILED");
-            }
-        };
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            showDialog.run();
-        } else {
-            activity.runOnUiThread(showDialog);
-        }
-    }
-
-    private void launchGallery(PluginCall call) {
+    private void launchGallery(final PluginCall call) {
+        pendingCall = call;
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try {
-            startActivityForResult(call, intent, "onGalleryResult");
-        } catch (ActivityNotFoundException ex) {
+        postToUi(() -> launchForResult(intent, this::onGalleryResult, () -> {
             Intent fallback = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
             fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            try {
-                startActivityForResult(call, fallback, "onGalleryResult");
-            } catch (ActivityNotFoundException ex2) {
-                call.reject("Tidak ada aplikasi galeri yang tersedia", "NO_GALLERY_APP");
-            }
-        }
+            launchForResult(fallback, this::onGalleryResult, () -> {
+                PluginCall pending = takePendingCall();
+                if (pending != null) {
+                    pending.reject("Tidak ada aplikasi galeri yang tersedia", "NO_GALLERY_APP");
+                }
+            });
+        }));
     }
 
-    private void launchCamera(PluginCall call) {
+    private void launchCamera(final PluginCall call) {
+        pendingCall = call;
         try {
             File dir = new File(getContext().getCacheDir(), "receipt-picker");
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
             pendingCameraFile = File.createTempFile("scan_", ".jpg", dir);
-            Uri uri = FileProvider.getUriForFile(
-                getContext(),
-                // Memakai FileProvider bawaan template Capacitor aplikasi ini
-                // (authority "<applicationId>.fileprovider", cache-path ".").
-                getContext().getPackageName() + ".fileprovider",
-                pendingCameraFile
-            );
+        } catch (IOException ex) {
+            PluginCall pending = takePendingCall();
+            cleanupPendingCameraFile();
+            if (pending != null) {
+                pending.reject("Tidak bisa menyiapkan kamera: " + ex.getMessage(), "CAMERA_FAILED");
+            }
+            return;
+        }
+        final File file = pendingCameraFile;
+        postToUi(() -> {
+            Uri uri;
+            try {
+                uri = FileProvider.getUriForFile(
+                    getContext(),
+                    // FileProvider bawaan template Capacitor aplikasi ini
+                    // (authority "<applicationId>.fileprovider", cache-path ".").
+                    getContext().getPackageName() + ".fileprovider",
+                    file
+                );
+            } catch (RuntimeException ex) {
+                PluginCall pending = takePendingCall();
+                cleanupPendingCameraFile();
+                if (pending != null) {
+                    pending.reject("Tidak bisa menyiapkan kamera: " + ex.getMessage(), "CAMERA_FAILED");
+                }
+                return;
+            }
             Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
             intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+                PluginCall pending = takePendingCall();
                 cleanupPendingCameraFile();
-                call.reject("Kamera tidak tersedia di HP ini", "NO_CAMERA_APP");
+                if (pending != null) {
+                    pending.reject("Kamera tidak tersedia di HP ini", "NO_CAMERA_APP");
+                }
                 return;
             }
-            startActivityForResult(call, intent, "onCameraResult");
-        } catch (IOException ex) {
-            cleanupPendingCameraFile();
-            call.reject("Tidak bisa menyiapkan kamera: " + ex.getMessage(), "CAMERA_FAILED");
+            launchForResult(intent, this::onCameraResult, () -> {
+                PluginCall pending = takePendingCall();
+                cleanupPendingCameraFile();
+                if (pending != null) {
+                    pending.reject("Kamera tidak bisa dibuka", "NO_CAMERA_APP");
+                }
+            });
+        });
+    }
+
+    /**
+     * Daftarkan launcher pada activity (harus di UI thread) lalu luncurkan.
+     * Callback hasil menerima panggilan aktif lewat {@link #takePendingCall()}.
+     */
+    private void launchForResult(Intent intent, Consumer<ActivityResult> onResult, Runnable onLaunchFailed) {
+        AppCompatActivity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            onLaunchFailed.run();
+            return;
+        }
+        try {
+            pendingLauncher = activity.registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    ActivityResultLauncher<Intent> launcher = pendingLauncher;
+                    pendingLauncher = null;
+                    if (launcher != null) {
+                        launcher.unregister();
+                    }
+                    onResult.accept(result);
+                }
+            );
+            pendingLauncher.launch(intent);
         } catch (RuntimeException ex) {
-            cleanupPendingCameraFile();
-            call.reject("Tidak bisa membuka kamera: " + ex.getMessage(), "CAMERA_FAILED");
+            ActivityResultLauncher<Intent> launcher = pendingLauncher;
+            pendingLauncher = null;
+            if (launcher != null) {
+                launcher.unregister();
+            }
+            onLaunchFailed.run();
         }
     }
 
-    @ActivityCallback
-    public void onGalleryResult(PluginCall call, ActivityResult result) {
+    private void onGalleryResult(ActivityResult result) {
+        PluginCall call = takePendingCall();
+        if (call == null) {
+            return;
+        }
         Uri uri = null;
         if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
             uri = result.getData().getData();
@@ -171,18 +201,22 @@ public class ReceiptPickerPlugin extends Plugin {
             }
         }
         if (uri == null) {
-            call.reject("cancelled", "CANCELLED");
+            rejectOnUi(call, "cancelled", "CANCELLED");
             return;
         }
         final Uri pickedUri = uri;
         processAsync(call, () -> getContext().getContentResolver().openInputStream(pickedUri), pickedUri);
     }
 
-    @ActivityCallback
-    public void onCameraResult(PluginCall call, ActivityResult result) {
+    private void onCameraResult(ActivityResult result) {
+        PluginCall call = takePendingCall();
+        if (call == null) {
+            cleanupPendingCameraFile();
+            return;
+        }
         if (result.getResultCode() != Activity.RESULT_OK) {
             cleanupPendingCameraFile();
-            call.reject("cancelled", "CANCELLED");
+            rejectOnUi(call, "cancelled", "CANCELLED");
             return;
         }
         final File file = pendingCameraFile;
@@ -204,10 +238,9 @@ public class ReceiptPickerPlugin extends Plugin {
         }
         cleanupPendingCameraFile();
         if (thumbnail != null) {
-            final Bitmap bmp = thumbnail;
-            new Thread(() -> compressAndResolve(call, bmp, null)).start();
+            compressAndResolve(call, thumbnail);
         } else {
-            call.reject("Foto dari kamera kosong. Coba lagi.", "EMPTY_PHOTO");
+            rejectOnUi(call, "Foto dari kamera kosong. Coba lagi.", "EMPTY_PHOTO");
         }
     }
 
@@ -217,22 +250,22 @@ public class ReceiptPickerPlugin extends Plugin {
                 Bitmap bitmap = decodeDownsampled(factory);
                 if (bitmap == null) {
                     String mime = sourceUri != null ? safeMimeType(sourceUri) : null;
-                    call.reject(unsupportedMessage(mime), "UNSUPPORTED_IMAGE");
+                    rejectOnUi(call, unsupportedMessage(mime), "UNSUPPORTED_IMAGE");
                     return;
                 }
                 bitmap = applyExifRotation(factory, bitmap);
-                compressAndResolve(call, bitmap, null);
+                compressAndResolve(call, bitmap);
             } catch (OutOfMemoryError err) {
-                call.reject("Foto terlalu besar untuk diproses HP ini. Coba foto dengan resolusi lebih kecil.", "IMAGE_TOO_LARGE");
-            } catch (Exception ex) {
-                call.reject("Foto tidak bisa dibaca: " + readableMessage(ex), "READ_FAILED");
+                rejectOnUi(call, "Foto terlalu besar untuk diproses HP ini. Coba foto dengan resolusi lebih kecil.", "IMAGE_TOO_LARGE");
+            } catch (Throwable ex) {
+                rejectOnUi(call, "Foto tidak bisa dibaca: " + readableMessage(ex), "READ_FAILED");
             } finally {
                 cleanupPendingCameraFile();
             }
         }).start();
     }
 
-    private void compressAndResolve(PluginCall call, Bitmap bitmap, String ignoredMime) {
+    private void compressAndResolve(PluginCall call, Bitmap bitmap) {
         try {
             int width = bitmap.getWidth();
             int height = bitmap.getHeight();
@@ -240,7 +273,7 @@ public class ReceiptPickerPlugin extends Plugin {
             boolean ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out);
             bitmap.recycle();
             if (!ok || out.size() == 0) {
-                call.reject("Foto gagal diproses. Coba foto lain.", "PROCESS_FAILED");
+                rejectOnUi(call, "Foto gagal diproses. Coba foto lain.", "PROCESS_FAILED");
                 return;
             }
             JSObject ret = new JSObject();
@@ -248,11 +281,11 @@ public class ReceiptPickerPlugin extends Plugin {
             ret.put("format", "jpeg");
             ret.put("width", width);
             ret.put("height", height);
-            call.resolve(ret);
+            resolveOnUi(call, ret);
         } catch (OutOfMemoryError err) {
-            call.reject("Foto terlalu besar untuk diproses HP ini. Coba foto dengan resolusi lebih kecil.", "IMAGE_TOO_LARGE");
-        } catch (RuntimeException ex) {
-            call.reject("Foto gagal diproses: " + readableMessage(ex), "PROCESS_FAILED");
+            rejectOnUi(call, "Foto terlalu besar untuk diproses HP ini. Coba foto dengan resolusi lebih kecil.", "IMAGE_TOO_LARGE");
+        } catch (Throwable ex) {
+            rejectOnUi(call, "Foto gagal diproses: " + readableMessage(ex), "PROCESS_FAILED");
         }
     }
 
@@ -341,6 +374,45 @@ public class ReceiptPickerPlugin extends Plugin {
         }
     }
 
+    private PluginCall takePendingCall() {
+        PluginCall call = pendingCall;
+        pendingCall = null;
+        return call;
+    }
+
+    private void postToUi(Runnable runnable) {
+        Activity activity = getActivity();
+        if (activity != null && Looper.myLooper() != Looper.getMainLooper()) {
+            activity.runOnUiThread(runnable);
+        } else {
+            runnable.run();
+        }
+    }
+
+    private void resolveOnUi(final PluginCall call, final JSObject data) {
+        if (call == null) {
+            return;
+        }
+        postToUi(() -> {
+            try {
+                call.resolve(data);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void rejectOnUi(final PluginCall call, final String message, final String code) {
+        if (call == null) {
+            return;
+        }
+        postToUi(() -> {
+            try {
+                call.reject(message, code);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
     private String safeMimeType(Uri uri) {
         try {
             ContentResolver resolver = getContext().getContentResolver();
@@ -368,7 +440,7 @@ public class ReceiptPickerPlugin extends Plugin {
         return "Format foto tidak didukung (" + (mime == null ? "tidak diketahui" : mime) + "). Coba foto JPG/PNG lain.";
     }
 
-    private String readableMessage(Exception ex) {
+    private String readableMessage(Throwable ex) {
         String message = ex.getMessage();
         return message == null || message.isEmpty() ? ex.getClass().getSimpleName() : message;
     }

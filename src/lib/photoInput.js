@@ -6,9 +6,16 @@
  * bitmap". ReceiptPicker membaca batas gambar di sisi native, decode dengan
  * sampling, menerapkan rotasi EXIF, lalu mengembalikan JPEG kecil sebagai
  * data URL. WebView tidak perlu membaca file galeri sama sekali.
+ *
+ * Pilihan sumber (galeri/kamera) dilakukan dari JavaScript, bukan dialog
+ * native: dialog dari thread latar plugin terbukti tidak pernah tampil dan
+ * membuat panggilan menggantung. Watchdog di bawah memastikan pengambilan
+ * foto tidak akan pernah loading selamanya.
  */
 
 let receiptPickerPromise = null;
+
+const PICK_TIMEOUT_MS = 120000;
 
 async function loadReceiptPicker() {
   if (!receiptPickerPromise) {
@@ -39,16 +46,29 @@ export function isPickerCancel(error) {
   );
 }
 
-export async function pickPhotoDataUrl() {
+export async function pickPhotoDataUrl(source = "gallery") {
   const picker = await loadReceiptPicker();
-  const photo = await picker.pick({
-    source: "prompt",
+  const pickPromise = picker.pick({
+    source: source === "camera" ? "camera" : "gallery",
     maxDimension: 2000,
     quality: 88,
-    promptLabelHeader: "Scan struk",
-    promptLabelPhoto: "Pilih dari galeri",
-    promptLabelPicture: "Ambil foto",
-    promptLabelCancel: "Batal",
   });
-  return photo?.dataUrl || null;
+
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(
+        "Pemilih foto tidak merespons. Coba lagi, atau pilih foto lewat tombol Pilih foto.",
+      );
+      error.code = "PICKER_TIMEOUT";
+      reject(error);
+    }, PICK_TIMEOUT_MS);
+  });
+
+  try {
+    const photo = await Promise.race([pickPromise, timeout]);
+    return photo?.dataUrl || null;
+  } finally {
+    clearTimeout(timer);
+  }
 }

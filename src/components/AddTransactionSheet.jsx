@@ -82,6 +82,7 @@ export default function AddTransactionSheet({
   const [error, setError] = useState("");
   const [scanStatus, setScanStatus] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [photoSourceOpen, setPhotoSourceOpen] = useState(false);
   const [debtRoute, setDebtRoute] = useState(null);
   const fileRef = useRef(null);
   const amountRef = useRef(null);
@@ -166,6 +167,7 @@ export default function AddTransactionSheet({
     setError("");
     setScanStatus("");
     setScanning(false);
+    setPhotoSourceOpen(false);
     setDebtRoute(null);
   }, [open, initialType, accounts, editingTransaction]);
 
@@ -183,6 +185,7 @@ export default function AddTransactionSheet({
     setError("");
     setScanStatus("");
     setScanning(false);
+    setPhotoSourceOpen(false);
     setDebtRoute(null);
   }, [open, editingTransaction]);
 
@@ -267,24 +270,30 @@ export default function AddTransactionSheet({
   }
 
   async function handleScanClick() {
-    const { isNativeApp, isPickerCancel, pickPhotoDataUrl } = await import(
-      "../lib/photoInput"
-    );
+    const { isNativeApp } = await import("../lib/photoInput");
 
     if (!(await isNativeApp())) {
       fileRef.current?.click();
       return;
     }
 
-    // Picker native mengirim base64 lewat bridge, jadi WebView tidak perlu
-    // membaca file galeri (jalur yang gagal dengan NotReadableError).
-    // Status+spinner langsung aktif supaya tidak terlihat "tidak ada respon"
-    // selama dialog pilihan native menunggu disentuh pengguna.
+    // Pilihan sumber foto dibuat di JavaScript (tombol di bawah), bukan
+    // dialog native: dialog dari thread latar plugin terbukti tidak pernah
+    // tampil dan membuat panggilan menggantung tanpa respon.
+    setError("");
+    setPhotoSourceOpen(true);
+  }
+
+  async function handlePickSource(source) {
+    const { isPickerCancel, pickPhotoDataUrl } = await import(
+      "../lib/photoInput"
+    );
+    setPhotoSourceOpen(false);
     setScanning(true);
-    setScanStatus("Membuka pilihan foto...");
+    setScanStatus(source === "camera" ? "Membuka kamera..." : "Membuka galeri...");
     setError("");
     try {
-      const dataUrl = await pickPhotoDataUrl();
+      const dataUrl = await pickPhotoDataUrl(source);
       if (dataUrl) {
         await runScan(dataUrl);
       } else {
@@ -293,19 +302,18 @@ export default function AddTransactionSheet({
       }
     } catch (error) {
       setScanning(false);
-      if (isPickerCancel(error)) {
-        setScanStatus("");
-        return;
-      }
+      setScanStatus("");
+      if (isPickerCancel(error)) return;
       const message = String(error?.message || error || "").trim();
-      // Plugin native tidak tersedia di build ini: jatuh ke pemilih file
-      // bawaan WebView daripada berhenti tanpa respon.
-      if (/not implemented|unable to find plugin|No method found/i.test(message)) {
-        setScanStatus("");
+      // Plugin native tidak tersedia / tidak merespons (watchdog): jatuh ke
+      // pemilih file bawaan WebView daripada berhenti tanpa respon.
+      if (
+        error?.code === "PICKER_TIMEOUT" ||
+        /not implemented|unable to find plugin|No method found|tidak merespons/i.test(message)
+      ) {
         fileRef.current?.click();
         return;
       }
-      setScanStatus("");
       setError(`Tidak bisa mengambil foto. ${message}`);
     }
   }
@@ -484,6 +492,31 @@ export default function AddTransactionSheet({
                 </button>
                 <span className="text-[8px] text-slate-500">Isi otomatis nominal/nama/tanggal</span>
               </div>
+              {photoSourceOpen && !scanning && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handlePickSource("gallery")}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/25 bg-sky-300/[0.1] px-3 py-2 text-[9px] font-semibold text-sky-100 transition hover:bg-sky-300/[0.16] active:scale-[0.97]"
+                  >
+                    Pilih dari galeri
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePickSource("camera")}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-[9px] font-semibold text-slate-200 transition hover:bg-white/[0.08] active:scale-[0.97]"
+                  >
+                    Ambil foto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPhotoSourceOpen(false)}
+                    className="rounded-full px-2 py-2 text-[9px] font-medium text-slate-500 transition hover:text-slate-300"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
               {scanStatus && (
                 <p className="mt-2 text-[8.5px] font-medium text-sky-100/80">{scanStatus}</p>
               )}
