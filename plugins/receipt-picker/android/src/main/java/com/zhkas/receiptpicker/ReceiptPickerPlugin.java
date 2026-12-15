@@ -1,29 +1,29 @@
 package com.zhkas.receiptpicker;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.activity.result.ActivityResult;
-import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.ByteArrayOutputStream;
@@ -31,26 +31,17 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.function.Consumer;
 
 /**
  * Picker foto struk khusus ZhKas.
  *
- * <p>Plugin kamera bawaan mendecode foto galeri secara penuh resolusi sebelum
- * memperkecilnya, sehingga foto besar (mis. 48 MP) atau HEIC menghasilkan
- * "Unable to process bitmap" di banyak HP. Plugin ini membaca batas gambar
- * dulu lalu decode dengan inSampleSize, menerapkan rotasi EXIF, dan
- * mengembalikan JPEG yang sudah diperkecil sebagai data URL. Semua format
- * yang didukung BitmapFactory (JPEG, PNG, WebP, HEIC pada Android 10+)
- * diubah ke JPEG di sini, jadi WebView tidak pernah menerima format yang
- * tidak bisa dibukanya.</p>
+ * <p>Decode+downsample+EXIF di native (hindari "Unable to process bitmap").</p>
  *
- * <p>Mekanisme activity-result sengaja meniru jalur resmi Capacitor:
- * launcher didaftarkan sekali di {@link #load()} lewat
- * bridge.registerForActivityResult, panggilan aktif diterima lewat field,
- * dan hasil selalu dikirim di UI thread. Pemilihan sumber foto
- * (galeri/kamera) dilakukan dari JavaScript, jadi tidak ada dialog native
- * yang perlu ditampilkan dari thread latar plugin.</p>
+ * <p>Memakai jalur resmi Capacitor: {@link #handlePickerResult} dengan
+ * {@code @ActivityCallback} + startActivityForResult(call,intent,"handlePickerResult").
+ * Jalur legacy requestCode TIDAK dipakai: Bridge hanya meneruskan hasil bila
+ * requestCode terdaftar di anotasi @CapacitorPlugin(requestCodes=...), dan
+ * tanpa itu hasil pemilih dibuang. Launch dijalankan di UI thread.</p>
  */
 @CapacitorPlugin(name = "ReceiptPicker")
 public class ReceiptPickerPlugin extends Plugin {
@@ -65,352 +56,432 @@ public class ReceiptPickerPlugin extends Plugin {
     private File pendingCameraFile;
     private PluginCall pendingCall;
     private String pendingSource;
-    private ActivityResultLauncher<Intent> pickerLauncher;
-
-    private interface StreamFactory {
-        InputStream open() throws IOException;
-    }
-
-    /**
-     * Daftarkan launcher satu kali saat plugin dimuat (activity masih CREATED),
-     * lewat jalur resmi Capacitor. Mendaftarkan launcher baru pada activity
-     * yang sudah RESUMED terbukti tidak membuka pemilih apa pun di perangkat
-     * pengguna dan membuat panggilan menggantung tanpa error.
-     */
-    @Override
-    public void load() {
-        super.load();
-        try {
-            pickerLauncher = getBridge().registerForActivityResult(
-                new ActivityResultContracts.StartActivityForResult(),
-                result -> {
-                    String source = pendingSource;
-                    pendingSource = null;
-                    Log.d(TAG, "result source=" + source + " code=" + result.getResultCode());
-                    if ("camera".equals(source)) {
-                        onCameraResult(result);
-                    } else {
-                        onGalleryResult(result);
-                    }
-                }
-            );
-            Log.d(TAG, "launcher registered");
-        } catch (Throwable ex) {
-            pickerLauncher = null;
-            Log.e(TAG, "register launcher failed", ex);
-        }
-    }
 
     @PluginMethod
     public void pick(final PluginCall call) {
+        Log.d(TAG, "pick() entered source=" + call.getString("source"));
         notifyStage("received");
         maxDimension = clamp(call.getInt("maxDimension", DEFAULT_MAX_DIMENSION), 800, 4000);
-        quality = clamp(call.getInt("quality", DEFAULT_QUALITY), 50, 100);
+        quality = clamp(call.getInt("quality", DEFAULT_QUALITY), 50, 95);
+        final String source = call.getString("source", "gallery");
 
-        String source = call.getString("source", "gallery");
-        if ("camera".equals(source)) {
-            launchCamera(call);
-        } else {
-            // "prompt" tidak lagi ditangani di sini; JS yang memilih sumber.
-            launchGallery(call);
-        }
+        // startActivityForResult(call,intent,"handlePickerResult") menyimpan
+        // call di bridge; pendingCall hanya cadangan bila call callback null.
+        pendingCall = call;
+
+        // HARUS di UI thread agar activity pemilih benar-benar tampil.
+        getActivity().runOnUiThread(() -> {
+            try {
+                if ("camera".equals(source)) {
+                    launchCamera(call);
+                } else {
+                    launchGallery(call);
+                }
+            } catch (Throwable ex) {
+                Log.e(TAG, "launch failed", ex);
+                pendingSource = null;
+                pendingCall = null;
+                call.reject("Gagal membuka pemilih foto: " + ex.getMessage(), "LAUNCH_FAILED");
+            }
+        });
     }
 
     private void launchGallery(final PluginCall call) {
-        pendingCall = call;
         pendingSource = "gallery";
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        postToUi(() -> {
-            if (launchPicker(intent)) {
+        try {
+            startActivityForResult(call, intent, "handlePickerResult");
+            notifyStage("gallery_opened");
+            Log.d(TAG, "gallery launch requested");
+        } catch (Exception ex) {
+            Log.w(TAG, "ACTION_GET_CONTENT gagal, coba ACTION_PICK", ex);
+            try {
+                Intent fallback = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+                fallback.setType("image/*");
+                startActivityForResult(call, fallback, "handlePickerResult");
                 notifyStage("gallery_opened");
-                return;
+                Log.d(TAG, "gallery fallback launch requested");
+            } catch (Exception ex2) {
+                pendingSource = null;
+                pendingCall = null;
+                call.reject("Tidak ada aplikasi galeri yang tersedia", "NO_GALLERY_APP");
             }
-            Intent fallback = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
-            fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if (launchPicker(fallback)) {
-                notifyStage("gallery_opened");
-                return;
-            }
-            PluginCall pending = takePendingCall();
-            if (pending != null) {
-                rejectOnUi(pending, "Tidak ada aplikasi galeri yang tersedia", "NO_GALLERY_APP");
-            }
-        });
+        }
     }
 
     private void launchCamera(final PluginCall call) {
-        pendingCall = call;
         pendingSource = "camera";
         try {
-            File dir = new File(getContext().getCacheDir(), "receipt-picker");
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-            pendingCameraFile = File.createTempFile("scan_", ".jpg", dir);
-        } catch (IOException ex) {
-            PluginCall pending = takePendingCall();
-            cleanupPendingCameraFile();
-            if (pending != null) {
-                pending.reject("Tidak bisa menyiapkan kamera: " + ex.getMessage(), "CAMERA_FAILED");
-            }
-            return;
-        }
-        final File file = pendingCameraFile;
-        postToUi(() -> {
-            Uri uri;
-            try {
-                uri = FileProvider.getUriForFile(
-                    getContext(),
-                    // FileProvider bawaan template Capacitor aplikasi ini
-                    // (authority "<applicationId>.fileprovider", cache-path ".").
-                    getContext().getPackageName() + ".fileprovider",
-                    file
-                );
-            } catch (RuntimeException ex) {
-                PluginCall pending = takePendingCall();
-                cleanupPendingCameraFile();
-                if (pending != null) {
-                    pending.reject("Tidak bisa menyiapkan kamera: " + ex.getMessage(), "CAMERA_FAILED");
-                }
-                return;
-            }
+            File photoFile = File.createTempFile("zhkas_receipt_", ".jpg", getContext().getCacheDir());
+            pendingCameraFile = photoFile;
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                photoFile
+            );
             Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
             intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             if (intent.resolveActivity(getContext().getPackageManager()) == null) {
-                PluginCall pending = takePendingCall();
                 cleanupPendingCameraFile();
-                if (pending != null) {
-                    pending.reject("Kamera tidak tersedia di HP ini", "NO_CAMERA_APP");
-                }
+                pendingSource = null;
+                pendingCall = null;
+                call.reject("Kamera tidak tersedia di HP ini", "NO_CAMERA_APP");
                 return;
             }
-            if (launchPicker(intent)) {
-                notifyStage("camera_opened");
-                return;
-            }
-            PluginCall pending = takePendingCall();
-            cleanupPendingCameraFile();
-            if (pending != null) {
-                rejectOnUi(pending, "Kamera tidak bisa dibuka", "NO_CAMERA_APP");
-            }
-        });
-    }
-
-    private boolean launchPicker(Intent intent) {
-        if (pickerLauncher == null) {
-            Log.e(TAG, "launchPicker: launcher belum terdaftar");
-            return false;
-        }
-        try {
-            pickerLauncher.launch(intent);
-            Log.d(TAG, "launch ok: " + intent.getAction());
-            return true;
+            startActivityForResult(call, intent, "handlePickerResult");
+            notifyStage("camera_opened");
+            Log.d(TAG, "camera launch requested");
         } catch (Throwable ex) {
-            Log.e(TAG, "launch failed", ex);
-            return false;
+            cleanupPendingCameraFile();
+            pendingSource = null;
+            pendingCall = null;
+            call.reject("Tidak bisa menyiapkan kamera: " + ex.getMessage(), "CAMERA_FAILED");
         }
     }
 
-    private void onGalleryResult(ActivityResult result) {
-        PluginCall call = takePendingCall();
+    @ActivityCallback
+    private void handlePickerResult(PluginCall call, ActivityResult result) {
+        Log.d(TAG, "handlePickerResult source=" + pendingSource
+            + " code=" + (result == null ? "null" : result.getResultCode()));
         if (call == null) {
+            call = pendingCall;
+        }
+        pendingCall = null;
+        final String source = pendingSource;
+        pendingSource = null;
+
+        if (call == null) {
+            Log.w(TAG, "call hilang pada result");
+            cleanupPendingCameraFile();
             return;
         }
+
+        if ("camera".equals(source)) {
+            onCameraResult(call, result);
+        } else {
+            onGalleryResult(call, result);
+        }
+    }
+
+    private void onGalleryResult(PluginCall call, ActivityResult result) {
         notifyStage("result");
-        Uri uri = null;
-        if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
-            uri = result.getData().getData();
-            if (uri == null && result.getData().getClipData() != null && result.getData().getClipData().getItemCount() > 0) {
-                uri = result.getData().getClipData().getItemAt(0).getUri();
-            }
+        if (result == null || result.getResultCode() != Activity.RESULT_OK) {
+            call.reject("Batal memilih foto", "CANCELLED");
+            return;
+        }
+        Intent data = result.getData();
+        Uri uri = data == null ? null : data.getData();
+        if (uri == null && data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+            uri = data.getClipData().getItemAt(0).getUri();
         }
         if (uri == null) {
-            rejectOnUi(call, "cancelled", "CANCELLED");
+            call.reject("Foto tidak bisa dibaca", "NO_IMAGE");
             return;
         }
-        final Uri pickedUri = uri;
-        processAsync(call, () -> getContext().getContentResolver().openInputStream(pickedUri), pickedUri);
+        processUri(call, uri);
     }
 
-    private void onCameraResult(ActivityResult result) {
-        PluginCall call = takePendingCall();
-        if (call == null) {
-            cleanupPendingCameraFile();
-            return;
-        }
+    private void onCameraResult(PluginCall call, ActivityResult result) {
         notifyStage("result");
-        if (result.getResultCode() != Activity.RESULT_OK) {
+        File file = pendingCameraFile;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK) {
             cleanupPendingCameraFile();
-            rejectOnUi(call, "cancelled", "CANCELLED");
+            call.reject("Batal mengambil foto", "CANCELLED");
             return;
         }
-        final File file = pendingCameraFile;
-        if (file != null && file.exists() && file.length() > 0) {
-            processAsync(call, () -> new FileInputStream(file), null);
+        if (file == null || !file.exists()) {
+            cleanupPendingCameraFile();
+            call.reject("Hasil kamera tidak ditemukan", "NO_IMAGE");
             return;
         }
-        // Sebagian aplikasi kamera mengabaikan EXTRA_OUTPUT dan hanya
-        // mengembalikan thumbnail lewat Intent.
-        Bitmap thumbnail = null;
-        try {
-            if (result.getData() != null && result.getData().getExtras() != null) {
-                Object data = result.getData().getExtras().get("data");
-                if (data instanceof Bitmap) {
-                    thumbnail = (Bitmap) data;
-                }
-            }
-        } catch (RuntimeException ignored) {
-        }
-        cleanupPendingCameraFile();
-        if (thumbnail != null) {
-            compressAndResolve(call, thumbnail);
-        } else {
-            rejectOnUi(call, "Foto dari kamera kosong. Coba lagi.", "EMPTY_PHOTO");
-        }
+        processUri(call, Uri.fromFile(file));
     }
 
-    private void processAsync(final PluginCall call, final StreamFactory factory, final Uri sourceUri) {
+    private void processUri(final PluginCall call, final Uri uri) {
         new Thread(() -> {
             notifyStage("processing");
             try {
-                Bitmap bitmap = decodeDownsampled(factory);
-                if (bitmap == null) {
-                    String mime = sourceUri != null ? safeMimeType(sourceUri) : null;
-                    rejectOnUi(call, unsupportedMessage(mime), "UNSUPPORTED_IMAGE");
-                    return;
-                }
-                bitmap = applyExifRotation(factory, bitmap);
-                compressAndResolve(call, bitmap);
-            } catch (OutOfMemoryError err) {
-                rejectOnUi(call, "Foto terlalu besar untuk diproses HP ini. Coba foto dengan resolusi lebih kecil.", "IMAGE_TOO_LARGE");
+                JSObject payload = readAsPayload(uri);
+                resolveOnUi(call, payload);
+            } catch (SecurityException ex) {
+                rejectOnUi(call, "Akses foto ditolak. Coba pilih foto lain.", "PERMISSION_DENIED");
+            } catch (OutOfMemoryError ex) {
+                rejectOnUi(call, "Foto terlalu besar untuk diproses. Coba foto lain yang lebih kecil.", "IMAGE_TOO_LARGE");
             } catch (Throwable ex) {
-                rejectOnUi(call, "Foto tidak bisa dibaca: " + readableMessage(ex), "READ_FAILED");
+                String message = ex.getMessage();
+                if (message == null || message.trim().isEmpty()) {
+                    message = "Foto tidak bisa diproses.";
+                }
+                Log.e(TAG, "processUri failed", ex);
+                rejectOnUi(call, message, "READ_FAILED");
             } finally {
                 cleanupPendingCameraFile();
             }
-        }).start();
+        }, "zhkas-receipt-picker").start();
     }
 
-    private void compressAndResolve(PluginCall call, Bitmap bitmap) {
-        try {
-            int width = bitmap.getWidth();
-            int height = bitmap.getHeight();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            boolean ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out);
-            bitmap.recycle();
-            if (!ok || out.size() == 0) {
-                rejectOnUi(call, "Foto gagal diproses. Coba foto lain.", "PROCESS_FAILED");
-                return;
+    private JSObject readAsPayload(Uri uri) throws IOException {
+        DecodedImage decoded = decodeDownsampled(uri, maxDimension);
+        Log.d(TAG, "decoded " + decoded.bitmap.getWidth() + "x" + decoded.bitmap.getHeight()
+            + " mime=" + decoded.mimeType + " exifApplied=" + decoded.exifApplied);
+        // ImageDecoder sudah menerapkan rotasi EXIF; jangan putar dua kali.
+        Bitmap bitmap = decoded.exifApplied ? decoded.bitmap : rotateByExif(decoded.bitmap, uri);
+
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        float scale = Math.min(1f, ((float) maxDimension) / Math.max(width, height));
+        if (scale < 1f) {
+            int targetWidth = Math.max(1, Math.round(width * scale));
+            int targetHeight = Math.max(1, Math.round(height * scale));
+            Bitmap resized = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true);
+            if (resized != bitmap) {
+                bitmap.recycle();
+                bitmap = resized;
             }
-            JSObject ret = new JSObject();
-            ret.put("dataUrl", "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
-            ret.put("format", "jpeg");
-            ret.put("width", width);
-            ret.put("height", height);
-            resolveOnUi(call, ret);
-        } catch (OutOfMemoryError err) {
-            rejectOnUi(call, "Foto terlalu besar untuk diproses HP ini. Coba foto dengan resolusi lebih kecil.", "IMAGE_TOO_LARGE");
-        } catch (Throwable ex) {
-            rejectOnUi(call, "Foto gagal diproses: " + readableMessage(ex), "PROCESS_FAILED");
         }
+
+        byte[] jpeg = compressJpeg(bitmap, quality);
+        int outWidth = bitmap.getWidth();
+        int outHeight = bitmap.getHeight();
+        bitmap.recycle();
+
+        JSObject payload = new JSObject();
+        payload.put("dataUrl", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP));
+        payload.put("mimeType", "image/jpeg");
+        payload.put("width", outWidth);
+        payload.put("height", outHeight);
+        payload.put("size", jpeg.length);
+        return payload;
     }
 
-    private Bitmap decodeDownsampled(StreamFactory factory) throws IOException {
+    private DecodedImage decodeDownsampled(Uri uri, int maxDim) throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream in = factory.open()) {
-            if (in == null) {
-                return null;
-            }
-            BitmapFactory.decodeStream(in, null, bounds);
-        }
-        int width = bounds.outWidth;
-        int height = bounds.outHeight;
-        if (width <= 0 || height <= 0) {
-            return decodeWithSample(factory, MAX_SAMPLE_SIZE);
-        }
-        int sample = 1;
-        while (Math.max(width, height) / sample > maxDimension && sample < MAX_SAMPLE_SIZE) {
-            sample *= 2;
-        }
-        // BitmapFactory.decodeStream mengembalikan null (bukan exception)
-        // saat memori tidak cukup; naikkan sampling sampai berhasil.
-        while (true) {
-            Bitmap bitmap = decodeWithSample(factory, sample);
-            if (bitmap != null || sample >= MAX_SAMPLE_SIZE) {
-                return bitmap;
-            }
-            sample *= 2;
-        }
-    }
+        decodeStream(uri, bounds);
 
-    private Bitmap decodeWithSample(StreamFactory factory, int sampleSize) throws IOException {
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            // BitmapFactory tidak mengenal format ini (mis. HEIC pada
+            // beberapa perangkat Samsung menghasilkan bounds kosong dan
+            // decodeStream null) -> jalur platform ImageDecoder.
+            Bitmap viaDecoder = decodeWithImageDecoder(uri, maxDim);
+            if (viaDecoder != null) {
+                return new DecodedImage(viaDecoder, "image/*", true);
+            }
+            Bitmap direct = decodeStream(uri, null);
+            if (direct == null) {
+                throw new IOException("Format foto tidak didukung");
+            }
+            return new DecodedImage(direct, "image/*", false);
+        }
+
         BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = sampleSize;
-        try (InputStream in = factory.open()) {
-            if (in == null) {
-                return null;
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        options.inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim);
+
+        Bitmap bitmap = null;
+        while (options.inSampleSize <= MAX_SAMPLE_SIZE) {
+            try {
+                bitmap = decodeStream(uri, options);
+            } catch (OutOfMemoryError oom) {
+                bitmap = null;
             }
-            return BitmapFactory.decodeStream(in, null, options);
+            if (bitmap != null) {
+                break;
+            }
+            options.inSampleSize *= 2;
+        }
+
+        if (bitmap == null) {
+            Bitmap viaDecoder = decodeWithImageDecoder(uri, maxDim);
+            if (viaDecoder != null) {
+                return new DecodedImage(viaDecoder, "image/*", true);
+            }
+            throw new IOException("Foto terlalu besar untuk diproses. Coba foto lain yang lebih kecil.");
+        }
+
+        String mime = bounds.outMimeType == null ? "image/*" : bounds.outMimeType;
+        return new DecodedImage(bitmap, mime, false);
+    }
+
+    /**
+     * Fallback decode untuk format yang tidak dikenal BitmapFactory di
+     * perangkat ini (umumnya HEIC/HEIF dan AVIF). ImageDecoder adalah
+     * jalur platform resmi Android 9+ dan otomatis menerapkan rotasi EXIF,
+     * karena itu hasil decode-nya menandai exifApplied=true.
+     */
+    private Bitmap decodeWithImageDecoder(Uri uri, int maxDim) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return null;
+        }
+        try {
+            ImageDecoder.Source source;
+            if ("file".equalsIgnoreCase(uri.getScheme())) {
+                source = ImageDecoder.createSource(new File(uri.getPath()));
+            } else {
+                source = ImageDecoder.createSource(getContext().getContentResolver(), uri);
+            }
+            Bitmap decoded = ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
+                Size size = info.getSize();
+                decoder.setTargetSampleSize(computeInSampleSize(size.getWidth(), size.getHeight(), maxDim));
+            });
+            // Bitmap hasil ImageDecoder bisa berconfig HARDWARE yang tidak
+            // bisa di-scale/dicompress secara software. Salin ke ARGB_8888.
+            if (decoded != null && decoded.getConfig() == Bitmap.Config.HARDWARE) {
+                Bitmap copy = decoded.copy(Bitmap.Config.ARGB_8888, false);
+                decoded.recycle();
+                return copy;
+            }
+            return decoded;
+        } catch (Throwable ex) {
+            Log.w(TAG, "ImageDecoder gagal", ex);
+            return null;
         }
     }
 
-    private Bitmap applyExifRotation(StreamFactory factory, Bitmap bitmap) {
-        try (InputStream in = factory.open()) {
-            if (in == null) {
+    private Bitmap decodeStream(Uri uri, BitmapFactory.Options options) throws IOException {
+        InputStream input = openInputStream(uri);
+        try {
+            return BitmapFactory.decodeStream(input, null, options);
+        } finally {
+            closeQuietly(input);
+        }
+    }
+
+    private InputStream openInputStream(Uri uri) throws IOException {
+        if (uri == null) {
+            throw new IOException("Foto tidak ditemukan");
+        }
+        String scheme = uri.getScheme();
+        if ("file".equalsIgnoreCase(scheme)) {
+            String path = uri.getPath();
+            if (path == null) {
+                throw new IOException("Foto tidak ditemukan");
+            }
+            return new FileInputStream(new File(path));
+        }
+
+        ContentResolver resolver = getContext().getContentResolver();
+        InputStream input = resolver.openInputStream(uri);
+        if (input == null) {
+            throw new IOException("Foto tidak bisa dibuka");
+        }
+        return input;
+    }
+
+    private Bitmap rotateByExif(Bitmap bitmap, Uri uri) {
+        int orientation = ExifInterface.ORIENTATION_NORMAL;
+        InputStream input = null;
+        try {
+            input = openInputStream(uri);
+            ExifInterface exif = new ExifInterface(input);
+            orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+        } catch (Throwable ignored) {
+            orientation = ExifInterface.ORIENTATION_NORMAL;
+        } finally {
+            closeQuietly(input);
+        }
+
+        Matrix matrix = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                matrix.setScale(-1, 1);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_180:
+                matrix.setRotate(180);
+                break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                matrix.setRotate(180);
+                matrix.postScale(-1, 1);
+                break;
+            case ExifInterface.ORIENTATION_TRANSPOSE:
+                matrix.setRotate(90);
+                matrix.postScale(-1, 1);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_90:
+                matrix.setRotate(90);
+                break;
+            case ExifInterface.ORIENTATION_TRANSVERSE:
+                matrix.setRotate(-90);
+                matrix.postScale(-1, 1);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_270:
+                matrix.setRotate(-90);
+                break;
+            default:
                 return bitmap;
-            }
-            ExifInterface exif = new ExifInterface(in);
-            int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
-            Matrix matrix = new Matrix();
-            switch (orientation) {
-                case ExifInterface.ORIENTATION_ROTATE_90:
-                    matrix.postRotate(90);
-                    break;
-                case ExifInterface.ORIENTATION_ROTATE_180:
-                    matrix.postRotate(180);
-                    break;
-                case ExifInterface.ORIENTATION_ROTATE_270:
-                    matrix.postRotate(270);
-                    break;
-                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
-                    matrix.postScale(-1, 1);
-                    break;
-                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
-                    matrix.postScale(1, -1);
-                    break;
-                case ExifInterface.ORIENTATION_TRANSPOSE:
-                    matrix.postRotate(90);
-                    matrix.postScale(-1, 1);
-                    break;
-                case ExifInterface.ORIENTATION_TRANSVERSE:
-                    matrix.postRotate(270);
-                    matrix.postScale(-1, 1);
-                    break;
-                default:
-                    return bitmap;
-            }
+        }
+
+        try {
             Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
             if (rotated != bitmap) {
                 bitmap.recycle();
             }
             return rotated;
-        } catch (IOException | RuntimeException ex) {
+        } catch (Throwable ignored) {
             return bitmap;
         }
     }
 
-    private PluginCall takePendingCall() {
-        PluginCall call = pendingCall;
-        pendingCall = null;
-        pendingSource = null;
-        return call;
+    private byte[] compressJpeg(Bitmap bitmap, int qualityValue) throws IOException {
+        int q = qualityValue;
+        byte[] output = null;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            ByteArrayOutputStream stream = new ByteArrayOutputStream();
+            boolean ok = bitmap.compress(Bitmap.CompressFormat.JPEG, q, stream);
+            if (!ok) {
+                throw new IOException("Gagal mengompresi foto");
+            }
+            output = stream.toByteArray();
+            if (output.length <= 2_500_000 || q <= 60) {
+                break;
+            }
+            q -= 10;
+        }
+        if (output == null) {
+            throw new IOException("Gagal mengompresi foto");
+        }
+        return output;
     }
 
-    /** Kabari JavaScript tentang tahap yang sedang berjalan (untuk teks status). */
+    private static int computeInSampleSize(int width, int height, int maxDim) {
+        int inSampleSize = 1;
+        int halfHeight = height;
+        int halfWidth = width;
+        while ((halfHeight / inSampleSize) > maxDim * 2 || (halfWidth / inSampleSize) > maxDim * 2) {
+            inSampleSize *= 2;
+            if (inSampleSize >= MAX_SAMPLE_SIZE) {
+                return MAX_SAMPLE_SIZE;
+            }
+        }
+        while ((height / inSampleSize) > maxDim * 2 || (width / inSampleSize) > maxDim * 2) {
+            inSampleSize *= 2;
+            if (inSampleSize >= MAX_SAMPLE_SIZE) {
+                return MAX_SAMPLE_SIZE;
+            }
+        }
+        return Math.max(1, inSampleSize);
+    }
+
+    private void resolveOnUi(final PluginCall call, final JSObject payload) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            call.resolve(payload);
+            return;
+        }
+        getActivity().runOnUiThread(() -> call.resolve(payload));
+    }
+
+    private void rejectOnUi(final PluginCall call, final String message, final String code) {
+        if (call == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            call.reject(message, code);
+            return;
+        }
+        getActivity().runOnUiThread(() -> call.reject(message, code));
+    }
+
     private void notifyStage(String stage) {
         try {
             JSObject data = new JSObject();
@@ -418,71 +489,6 @@ public class ReceiptPickerPlugin extends Plugin {
             notifyListeners("pickStage", data);
         } catch (Throwable ignored) {
         }
-    }
-
-    private void postToUi(Runnable runnable) {
-        Activity activity = getActivity();
-        if (activity != null && Looper.myLooper() != Looper.getMainLooper()) {
-            activity.runOnUiThread(runnable);
-        } else {
-            runnable.run();
-        }
-    }
-
-    private void resolveOnUi(final PluginCall call, final JSObject data) {
-        if (call == null) {
-            return;
-        }
-        postToUi(() -> {
-            try {
-                call.resolve(data);
-            } catch (Throwable ignored) {
-            }
-        });
-    }
-
-    private void rejectOnUi(final PluginCall call, final String message, final String code) {
-        if (call == null) {
-            return;
-        }
-        postToUi(() -> {
-            try {
-                call.reject(message, code);
-            } catch (Throwable ignored) {
-            }
-        });
-    }
-
-    private String safeMimeType(Uri uri) {
-        try {
-            ContentResolver resolver = getContext().getContentResolver();
-            String mime = resolver.getType(uri);
-            if (mime != null) {
-                return mime;
-            }
-            String path = uri.getPath();
-            if (path != null) {
-                int dot = path.lastIndexOf('.');
-                if (dot >= 0 && dot + 1 < path.length()) {
-                    return path.substring(dot + 1).toLowerCase();
-                }
-            }
-        } catch (RuntimeException ignored) {
-        }
-        return null;
-    }
-
-    private String unsupportedMessage(String mime) {
-        String value = mime == null ? "" : mime.toLowerCase();
-        if (value.contains("heic") || value.contains("heif") || value.contains("avif")) {
-            return "Format foto " + mime + " tidak bisa dibuka Android ini. Ubah ke JPG dulu (mis. screenshot foto itu, atau simpan ulang sebagai JPG) lalu coba lagi.";
-        }
-        return "Format foto tidak didukung (" + (mime == null ? "tidak diketahui" : mime) + "). Coba foto JPG/PNG lain.";
-    }
-
-    private String readableMessage(Throwable ex) {
-        String message = ex.getMessage();
-        return message == null || message.isEmpty() ? ex.getClass().getSimpleName() : message;
     }
 
     private void cleanupPendingCameraFile() {
@@ -494,7 +500,29 @@ public class ReceiptPickerPlugin extends Plugin {
         }
     }
 
+    private static void closeQuietly(InputStream input) {
+        if (input == null) return;
+        try {
+            input.close();
+        } catch (IOException ignored) {
+        }
+    }
+
     private static int clamp(int value, int min, int max) {
         return Math.max(min, Math.min(max, value));
+    }
+
+    private static final class DecodedImage {
+        final Bitmap bitmap;
+        final String mimeType;
+        // true bila decoder sudah menerapkan rotasi EXIF (ImageDecoder),
+        // sehingga rotateByExif tidak boleh dijalankan lagi.
+        final boolean exifApplied;
+
+        DecodedImage(Bitmap bitmap, String mimeType, boolean exifApplied) {
+            this.bitmap = bitmap;
+            this.mimeType = mimeType;
+            this.exifApplied = exifApplied;
+        }
     }
 }

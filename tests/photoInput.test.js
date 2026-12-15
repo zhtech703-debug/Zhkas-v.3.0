@@ -10,24 +10,39 @@ test("picker cancellation is recognized by code and by message", () => {
   assert.equal(isPickerCancel(null), false);
 });
 
-// Launcher didaftarkan sekali saat plugin load (activity masih CREATED)
-// lewat jalur resmi Capacitor. Mendaftarkan launcher baru pada activity
-// yang sudah RESUMED tidak membuka pemilih apa pun di perangkat pengguna
-// dan membuat panggilan menggantung tanpa error. Dialog native dari thread
-// latar plugin juga terbukti tidak pernah tampil.
-test("the picker launcher is registered at load time via the bridge", () => {
+// Jalur resmi Capacitor: callback beranotasi @ActivityCallback dengan
+// signature (PluginCall, ActivityResult), diluncurkan lewat
+// startActivityForResult(call, intent, "handlePickerResult").
+// Root cause yang dibuktikan dari source Bridge.java Capacitor 8:
+// jalur legacy requestCode hanya diteruskan bila requestCode terdaftar di
+// @CapacitorPlugin(requestCodes=...); tanpa itu hasil pemilih dibuang dan
+// handleOnActivityResult tidak pernah dipanggil. Launcher manual yang
+// didaftarkan di load() juga tidak terbukti mengantarkan hasil.
+test("the picker uses the official ActivityCallback result path", () => {
   const java = readFileSync(
     "plugins/receipt-picker/android/src/main/java/com/zhkas/receiptpicker/ReceiptPickerPlugin.java",
     "utf8",
   );
-  assert.match(java, /public void load\(\)/);
-  assert.match(java, /getBridge\(\)\.registerForActivityResult\(/);
+  assert.match(java, /import com\.getcapacitor\.annotation\.ActivityCallback/);
+  assert.match(java, /@ActivityCallback\s+private void handlePickerResult\(PluginCall call, ActivityResult result\)/);
+  assert.match(java, /startActivityForResult\(call, intent, "handlePickerResult"\)/);
   assert.match(java, /pendingSource/);
   assert.match(java, /runOnUiThread/);
   assert.match(java, /notifyListeners\("pickStage"/);
   assert.doesNotMatch(java, /\bAlertDialog\b/);
-  assert.doesNotMatch(java, /import com\.getcapacitor\.annotation\.ActivityCallback/);
-  assert.doesNotMatch(java, /startActivityForResult/);
+  assert.doesNotMatch(java, /protected void handleOnActivityResult/);
+  assert.doesNotMatch(java, /REQ_GALLERY|REQ_CAMERA/);
+  // Foto HEIC kamera Samsung gagal di BitmapFactory (bounds kosong,
+  // decode null — terbukti di logcat perangkat: "Format foto tidak
+  // didukung"). ImageDecoder adalah fallback resmi Android 9+ untuk
+  // HEIC/AVIF; ia menerapkan EXIF sendiri, jadi hasil decode-nya harus
+  // menandai exifApplied agar tidak diputar dua kali.
+  assert.match(java, /decodeWithImageDecoder/);
+  assert.match(java, /ImageDecoder\.decodeBitmap/);
+  assert.match(java, /setTargetSampleSize/);
+  assert.match(java, /Bitmap\.Config\.HARDWARE/);
+  assert.match(java, /copy\(Bitmap\.Config\.ARGB_8888/);
+  assert.match(java, /exifApplied/);
 });
 
 test("photo source choice happens in the sheet, with stage feedback and a watchdog fallback", () => {
@@ -45,6 +60,13 @@ test("photo source choice happens in the sheet, with stage feedback and a watchd
 test("the JS side calls the local ReceiptPicker plugin with a timeout and stage events", () => {
   const src = readFileSync("src/lib/photoInput.js", "utf8");
   assert.match(src, /registerPlugin\("ReceiptPicker"\)/);
+  // Proxy Capacitor tidak boleh di-return telanjang dari async function:
+  // Promise adoption memanggil proxy.then() -> "ReceiptPicker.then() is
+  // not implemented on android" dan pick() tidak pernah sampai ke native
+  // (terbukti di logcat perangkat). Proxy harus dibungkus objek polos.
+  assert.match(src, /return \{ plugin: registerPlugin\("ReceiptPicker"\) \}/);
+  assert.doesNotMatch(src, /return registerPlugin\("ReceiptPicker"\)/);
+  assert.match(src, /const \{ plugin: picker \} = await loadReceiptPicker\(\)/);
   assert.match(src, /source === "camera" \? "camera" : "gallery"/);
   assert.match(src, /addListener\?\.\("pickStage"/);
   assert.match(src, /stageHandler\?\.\("calling_native"\)/);

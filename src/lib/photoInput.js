@@ -13,7 +13,8 @@
  * foto tidak akan pernah loading selamanya.
  */
 
-let receiptPickerPromise = null;
+let receiptPicker = null;
+let receiptPickerLoading = null;
 let stageHandler = null;
 let stageListenerReady = false;
 
@@ -23,17 +24,28 @@ let stageListenerReady = false;
 // fallback ke pemilih file.
 const PICK_TIMEOUT_MS = 20000;
 
+// PENTING: proxy plugin Capacitor TIDAK boleh melewati Promise adoption.
+// `return registerPlugin(...)` dari async function membuat mesin JS
+// memanggil proxy.then(...) -> error "ReceiptPicker.then() is not
+// implemented on android" dan promise tidak pernah selesai (gejala di
+// perangkat: status macet di "Menghubungi pemilih foto...", pick() tidak
+// pernah sampai ke native). Bungkus proxy dalam objek polos { plugin }
+// supaya tidak diadopsi sebagai thenable.
 async function loadReceiptPicker() {
-  if (!receiptPickerPromise) {
-    receiptPickerPromise = (async () => {
-      const { registerPlugin } = await import("@capacitor/core");
-      return registerPlugin("ReceiptPicker");
-    })().catch((error) => {
-      receiptPickerPromise = null;
-      throw error;
-    });
+  if (!receiptPicker) {
+    if (!receiptPickerLoading) {
+      receiptPickerLoading = (async () => {
+        const { registerPlugin } = await import("@capacitor/core");
+        return { plugin: registerPlugin("ReceiptPicker") };
+      })().catch((error) => {
+        receiptPickerLoading = null;
+        throw error;
+      });
+    }
+    const loaded = await receiptPickerLoading;
+    receiptPicker = loaded.plugin;
   }
-  return receiptPickerPromise;
+  return { plugin: receiptPicker };
 }
 
 export async function isNativeApp() {
@@ -74,7 +86,7 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
   });
 
   const run = (async () => {
-    const picker = await loadReceiptPicker();
+    const { plugin: picker } = await loadReceiptPicker();
 
     // Plugin melaporkan tahapnya ("received", "gallery_opened", "result", ...)
     // supaya teks status berhenti di titik yang sebenarnya bila ada masalah.
