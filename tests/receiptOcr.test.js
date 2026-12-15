@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   bytesFromDataUrl,
   detectImageFormat,
+  detectReceiptCrop,
   grayscalePgm,
   isUsableTrainedData,
   ocrAssetError,
@@ -234,6 +235,72 @@ test("store receipts prefer TOTAL over TUNAI and KEMBALI", () => {
   assert.equal(parsed.amount, 55000);
   // Baris "TOKO MAKMUR" dibaca sebagai label toko + nama "MAKMUR".
   assert.equal(parsed.name, "MAKMUR");
+});
+
+// Foto struk fisik di atas meja: struk hanya sebagian frame. Area kertas
+// (terang di atas latar gelap) harus terdeteksi untuk di-crop, supaya
+// teks struk tidak tenggelam oleh latar bertekstur saat OCR.
+test("receipt crop detects the paper region and ignores full-frame images", () => {
+  const width = 100;
+  const height = 100;
+  const grays = new Uint8Array(width * height).fill(60);
+  for (let y = 20; y < 80; y += 1) {
+    for (let x = 30; x < 70; x += 1) grays[y * width + x] = 230;
+  }
+  const crop = detectReceiptCrop(grays, width, height);
+  assert.ok(crop, "paper region should be detected");
+  assert.ok(crop.x0 > 0.2 && crop.x0 < 0.35, `x0=${crop.x0}`);
+  assert.ok(crop.x1 > 0.65 && crop.x1 < 0.8, `x1=${crop.x1}`);
+  assert.ok(crop.y0 > 0.1 && crop.y0 < 0.3, `y0=${crop.y0}`);
+  assert.ok(crop.y1 > 0.7 && crop.y1 < 0.95, `y1=${crop.y1}`);
+
+  const fullWhite = new Uint8Array(width * height).fill(240);
+  assert.equal(detectReceiptCrop(fullWhite, width, height), null);
+  const fullDark = new Uint8Array(width * height).fill(30);
+  assert.equal(detectReceiptCrop(fullDark, width, height), null);
+});
+
+// Struk toko dari foto pengguna (dipotong di bagian atas, jadi nama toko
+// tidak ada di frame): nominal dari baris Kredit, tanggal dari baris No.,
+// nama dari baris item — bukan "Pel." (pembeli) atau baris Sales.
+test("physical store receipt uses Kredit amount, printed date, and item name", () => {
+  const text = [
+    "No. : 1507507/KSR/UTM/0926 10-09-2026",
+    "Kasir: LIDYA 12:22:28",
+    "Pel. : SHOPEE ( RAKKIPANDA )",
+    "Sales: ONLINE",
+    "BRPBM4Y - BATERAI RAKKIPANDA BM4Y POCOPH",
+    "1,00 PCS x 240.000,00= 240.000,00",
+    "BARIS=1 QTY=1,00 240.000,00",
+    "Kredit = 240.000,00",
+    "Kembali = 0,00",
+    "260909K98G9QCY",
+    "Barang yang telah dibeli tidak dapat dikembalikan kecuali ada perjanjian",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.amount, 240000);
+  assert.equal(parsed.date.getFullYear(), 2026);
+  assert.equal(parsed.date.getMonth(), 8);
+  assert.equal(parsed.date.getDate(), 10);
+  assert.match(parsed.name, /BATERAI RAKKIPANDA/);
+});
+
+test("minimarket receipts name the merchant, not the buyer or cashier", () => {
+  const text = [
+    "INDOMARET",
+    "Jl. Merdeka Raya No. 10",
+    "Kasir: BUDI",
+    "Member: ANDI",
+    "AQUA 600ML 5.000",
+    "TOTAL Rp55.000",
+    "TUNAI Rp100.000",
+    "KEMBALI Rp45.000",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.name, "INDOMARET");
+  assert.equal(parsed.amount, 55000);
 });
 
 test("dark screenshots are inverted before OCR", () => {

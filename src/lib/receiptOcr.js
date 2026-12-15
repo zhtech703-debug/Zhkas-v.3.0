@@ -531,27 +531,166 @@ async function decodeImage({ bytes, format }) {
   throw imageError(`${format.toUpperCase()} ${kb} KB; ${failures.join('; ')}`);
 }
 
+/**
+ * Deteksi area kertas struk dari peta grayscale kecil (fraksi frame).
+ *
+ * Foto struk fisik di atas meja/alas biasanya hanya menempati sebagian
+ * frame; latar bertekstur (kayu, anyaman) ikut terbaca OCR sebagai sampah
+ * dan teks struk menjadi terlalu kecil setelah frame penuh diperkecil ke
+ * ukuran kerja. Polaritas kertas ditentukan dari border frame: border
+ * gelap berarti screenshot tema gelap (kertas = teks/area gelap), selain
+ * itu kertas = area terang. Kolom/baris dianggap milik kertas bila
+ * >=30% pikselnya piksel kertas. Mengembalikan rect fraksi, atau null
+ * bila kertas menutupi hampir seluruh frame (screenshot) / tidak ada.
+ */
+export function detectReceiptCrop(grays, width, height) {
+  if (!grays || width < 8 || height < 8 || grays.length < width * height) return null;
+
+  const colPaper = new Uint32Array(width);
+  const rowPaper = new Uint32Array(height);
+  let borderSum = 0;
+  let borderCount = 0;
+  let centerSum = 0;
+  let centerCount = 0;
+  const cx0 = Math.floor(width / 3);
+  const cx1 = Math.floor((width * 2) / 3);
+  const cy0 = Math.floor(height / 3);
+  const cy1 = Math.floor((height * 2) / 3);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const v = grays[y * width + x];
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+        borderSum += v;
+        borderCount += 1;
+      }
+      if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+        centerSum += v;
+        centerCount += 1;
+      }
+    }
+  }
+  const borderMean = borderCount > 0 ? borderSum / borderCount : 0;
+  const centerMean = centerCount > 0 ? centerSum / centerCount : 0;
+  // Kertas struk selalu di tengah frame dan jauh lebih terang (struk
+  // fisik) atau jauh lebih gelap (kartu UI tema gelap) daripada latar di
+  // border. Perbandingan tengah-vs-border jauh lebih tahan daripada
+  // ambang border absolut (meja kayu bisa terang maupun gelap).
+  let paperIsBright;
+  if (centerMean > borderMean + 20) paperIsBright = true;
+  else if (centerMean < borderMean - 20) paperIsBright = false;
+  else paperIsBright = borderMean >= 110;
+  const isPaper = paperIsBright ? (v) => v > 150 : (v) => v < 100;
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (isPaper(grays[y * width + x])) {
+        colPaper[x] += 1;
+        rowPaper[y] += 1;
+      }
+    }
+  }
+
+  let minX = width;
+  let maxX = -1;
+  for (let x = 0; x < width; x += 1) {
+    if (colPaper[x] / height >= 0.3) {
+      if (x < minX) minX = x;
+      maxX = x;
+    }
+  }
+  let minY = height;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    if (rowPaper[y] / width >= 0.3) {
+      if (y < minY) minY = y;
+      maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+
+  // Margin samping kecil, bawah lebih besar: bagian bawah kertas sering
+  // kena bayangan sehingga pikselnya turun di bawah ambang kertas dan
+  // baris-baris terakhir (termasuk total) berisiko terpotong.
+  const rect = {
+    x0: Math.max(0, minX / width - 0.03),
+    y0: Math.max(0, minY / height - 0.02),
+    x1: Math.min(1, (maxX + 1) / width + 0.03),
+    y1: Math.min(1, (maxY + 1) / height + 0.12),
+  };
+  const area = (rect.x1 - rect.x0) * (rect.y1 - rect.y0);
+  // Hampir seluruh frame adalah kertas (screenshot): tidak perlu crop.
+  if (area > 0.88 || area < 0.03) return null;
+  return rect;
+}
+
 /** Gambar ulang foto ke ukuran kerja lalu ubah jadi PGM abu-abu. */
 function imageToPgm(decoded, maxDim, rotate = 0) {
   const { source, width, height } = decoded;
-  const scale = Math.min(1, maxDim / Math.max(width, height));
-  const w = Math.max(1, Math.round(width * scale));
-  const h = Math.max(1, Math.round(height * scale));
   const degrees = ((Math.round(rotate) % 360) + 360) % 360;
   const swapped = degrees === 90 || degrees === 270;
-  const outWidth = swapped ? h : w;
-  const outHeight = swapped ? w : h;
+
+  // Crop ke area kertas hanya untuk foto tegak; percobaan rotasi tetap
+  // memakai frame penuh (jalur darurat bila foto miring/terbalik).
+  let crop = null;
+  if (!degrees) {
+    try {
+      const detectScale = Math.min(1, 800 / Math.max(width, height));
+      const dw = Math.max(1, Math.round(width * detectScale));
+      const dh = Math.max(1, Math.round(height * detectScale));
+      const detectCanvas = document.createElement('canvas');
+      detectCanvas.width = dw;
+      detectCanvas.height = dh;
+      const dctx = detectCanvas.getContext('2d');
+      if (dctx) {
+        dctx.drawImage(source, 0, 0, dw, dh);
+        const { data } = dctx.getImageData(0, 0, dw, dh);
+        const grays = new Uint8Array(dw * dh);
+        for (let i = 0; i < dw * dh; i += 1) {
+          const s = i * 4;
+          grays[i] = Math.round(data[s] * 0.299 + data[s + 1] * 0.587 + data[s + 2] * 0.114);
+        }
+        crop = detectReceiptCrop(grays, dw, dh);
+      }
+      detectCanvas.width = 0;
+      detectCanvas.height = 0;
+    } catch {
+      crop = null;
+    }
+  }
+
   const canvas = document.createElement('canvas');
-  canvas.width = outWidth;
-  canvas.height = outHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw imageError('kanvas tidak tersedia');
-  if (degrees) {
-    ctx.translate(outWidth / 2, outHeight / 2);
-    ctx.rotate((degrees * Math.PI) / 180);
-    ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  let outWidth;
+  let outHeight;
+  if (crop) {
+    const sx = crop.x0 * width;
+    const sy = crop.y0 * height;
+    const sw = Math.max(1, (crop.x1 - crop.x0) * width);
+    const sh = Math.max(1, (crop.y1 - crop.y0) * height);
+    // Area struk diperbesar sampai memenuhi ukuran kerja: teks yang
+    // tadinya belasan piksel menjadi puluhan piksel untuk Tesseract.
+    const scale = Math.min(3, maxDim / Math.max(sw, sh));
+    outWidth = Math.max(1, Math.round(sw * scale));
+    outHeight = Math.max(1, Math.round(sh * scale));
+    canvas.width = outWidth;
+    canvas.height = outHeight;
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, outWidth, outHeight);
   } else {
-    ctx.drawImage(source, 0, 0, w, h);
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    outWidth = swapped ? h : w;
+    outHeight = swapped ? w : h;
+    canvas.width = outWidth;
+    canvas.height = outHeight;
+    if (degrees) {
+      ctx.translate(outWidth / 2, outHeight / 2);
+      ctx.rotate((degrees * Math.PI) / 180);
+      ctx.drawImage(source, -w / 2, -h / 2, w, h);
+    } else {
+      ctx.drawImage(source, 0, 0, w, h);
+    }
   }
   const { data } = ctx.getImageData(0, 0, outWidth, outHeight);
   const pgm = grayscalePgm({ data, width: outWidth, height: outHeight });
@@ -559,6 +698,18 @@ function imageToPgm(decoded, maxDim, rotate = 0) {
   canvas.width = 0;
   canvas.height = 0;
   return pgm;
+}
+
+// Diagnostik sementara: log teks mentah OCR + hasil parsing agar
+// ketidakakuratan parser bisa dibandingkan kata per kata lewat logcat.
+// Hapus setelah diagnosis selesai.
+function logOcrDebug(text, parsed) {
+  try {
+    console.log('ZHOCR_PARSED ' + JSON.stringify(parsed));
+    String(text || '')
+      .split(/\r?\n/)
+      .forEach((line) => console.log('ZHOCR>> ' + line));
+  } catch {}
 }
 
 /**
@@ -618,6 +769,7 @@ export async function recognizeReceipt(source, onProgress) {
         const { data } = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
         const text = String(data?.text || '');
         const parsed = parseReceiptText(text);
+        logOcrDebug(text, parsed);
 
         if (!parsed.amount) {
           if (!best || text.trim().length > best.text.trim().length) {
@@ -634,6 +786,7 @@ export async function recognizeReceipt(source, onProgress) {
               const retry = await withTimeout(worker.recognize(payload), 90000, READ_SLOW);
               const retryText = String(retry.data?.text || '');
               const retryParsed = parseReceiptText(retryText);
+              logOcrDebug(retryText, retryParsed);
               if (retryParsed.amount) {
                 await disposeWorker();
                 return { text: retryText, parsed: retryParsed };
@@ -724,7 +877,7 @@ function parseAmount(text) {
   // mutasi bank ("Nominal Transfer"), dan belanja online ("Total Harga",
   // "Total Belanja", "Total Pembayaran"). Skor dibuat bertingkat supaya
   // TOTAL selalu menang dari TUNAI (uang yang diserahkan) dan SUBTOTAL.
-  const totalRe = /(grand\s*total|total\s*(?:harga|belanja|pembayaran|tagihan|bayar|semua)|total|jumlah\s*(?:dibayar|bayar|tagihan|harga)?|bayar|amount|tagihan|nominal|tunai|cash|debit|subtotal|sub\s*total)\s*[:=]?\s*(rp\s*)?([0-9][0-9.,\s]{2,})/i;
+  const totalRe = /(grand\s*total|total\s*(?:harga|belanja|pembayaran|tagihan|bayar|semua)|total|jumlah\s*(?:dibayar|bayar|tagihan|harga)?|bayar|amount|tagihan|nominal|tunai|cash|debit|kredit|subtotal|sub\s*total)\s*[:=]?\s*(rp\s*)?([0-9][0-9.,\s]{2,})/i;
   for (const line of lines) {
     const m = line.match(totalRe);
     if (m) {
@@ -736,7 +889,7 @@ function parseAmount(text) {
         score = 140;
       } else if (/^(total|jumlah)\b/.test(label)) {
         score = 130;
-      } else if (/tunai|cash|debit/.test(label)) {
+      } else if (/tunai|cash|debit|kredit/.test(label)) {
         score = 110;
       }
       candidates.push({ n, score });
@@ -764,7 +917,11 @@ function parseAmount(text) {
 function parseMerchant(text) {
   const rawLines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const lines = rawLines.map((l) => l.replace(/[^\p{L}\p{N}\s&.'\-]/gu, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const skip = /^(struk|receipt|nota|invoice|bon|kasir|cashier|no\.|telp|phone|alamat|jl\.|jalan|tanggal|date|waktu|time|npwp|www\.|http|terima kasih|thank|bukti|transfer|berhasil|sukses|bank|bsi|bca|bri|bni|mandiri|cimb|muamalat|permata|danamon|ocbc|btpn|spbu|pertamina|shell|vivo|bp|tokopedia|shopee|bukalapak|lazada|blibli|indomaret|alfamart)/i;
+  // Nama retail (Indomaret/Alfamart/dll) SENGAJA tidak di-skip: pada struk
+  // toko/minimarket nama merchant itulah yang menjadi nama transaksi.
+  // Yang di-skip hanya nama bank/platform (screenshot) supaya fallback
+  // tidak berhenti di judul aplikasi.
+  const skip = /^(struk|receipt|nota|invoice|bon|kasir|cashier|no\.|telp|phone|alamat|jl\.|jalan|tanggal|date|waktu|time|npwp|www\.|http|terima kasih|thank|bukti|transfer|berhasil|sukses|bank|bsi|bca|bri|bni|mandiri|cimb|muamalat|permata|danamon|ocbc|btpn|spbu|pertamina|shell|vivo|bp|tokopedia|shopee|bukalapak|lazada|blibli)/i;
   const labelRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|ke|kepada|nama|merchant|toko|nama\s*toko)\s*[:\-]\s*(.+)$/i;
   const labelOnlyRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|ke|kepada|merchant|toko|nama\s*toko)$/i;
   const labelStartRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan)\b/i;
@@ -815,12 +972,12 @@ function parseMerchant(text) {
 
   // 4) Fallback.
   for (const line of lines.slice(0, 12)) {
-    if (line.length < 3 || line.length > 40) continue;
+    if (line.length < 3 || line.length > 48) continue;
     if (skip.test(line)) continue;
     if (/\bby\s+(bsi|bca|bri|bni|mandiri|blu|jago)\b/i.test(line)) continue;
     if (/^\d+[\/\-\.\s\d:]*$/.test(line)) continue;
     if (/^(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)\b/i.test(line)) continue;
-    if (/^(total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima|produk|product|volume|harga|nozzle|petugas|liter|ongkir|pengiriman|metode|ringkasan)/i.test(line)) continue;
+    if (/^(pel\.|pelanggan|sales|member|customer|total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima|produk|product|volume|harga|nozzle|petugas|liter|ongkir|pengiriman|metode|ringkasan)/i.test(line)) continue;
     const letters = (line.match(/\p{L}/gu) || []).length;
     if (letters < 3) continue;
     return line;

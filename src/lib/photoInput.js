@@ -129,7 +129,7 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
 
     const photo = await picker.pick({
       source: source === "camera" ? "camera" : "gallery",
-      maxDimension: 2000,
+      maxDimension: 2600,
       quality: 88,
     });
     return photo?.dataUrl || null;
