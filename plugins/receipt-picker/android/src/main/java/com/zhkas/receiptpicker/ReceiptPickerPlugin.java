@@ -1,7 +1,6 @@
 package com.zhkas.receiptpicker;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -11,10 +10,12 @@ import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
@@ -73,30 +74,41 @@ public class ReceiptPickerPlugin extends Plugin {
     }
 
     private void showPrompt(final PluginCall call) {
-        Activity activity = getActivity();
+        final Activity activity = getActivity();
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             call.reject("Aktivitas tidak tersedia", "NO_ACTIVITY");
             return;
         }
-        String title = call.getString("promptLabelHeader", "Scan struk");
-        String galleryLabel = call.getString("promptLabelPhoto", "Pilih dari galeri");
-        String cameraLabel = call.getString("promptLabelPicture", "Ambil foto");
-        String cancelLabel = call.getString("promptLabelCancel", "Batal");
-        try {
-            new AlertDialog.Builder(activity)
-                .setTitle(title)
-                .setItems(new CharSequence[]{galleryLabel, cameraLabel}, (dialog, which) -> {
-                    if (which == 0) {
-                        launchGallery(call);
-                    } else {
-                        launchCamera(call);
-                    }
-                })
-                .setNegativeButton(cancelLabel, (dialog, which) -> call.reject("cancelled", "CANCELLED"))
-                .setOnCancelListener(dialog -> call.reject("cancelled", "CANCELLED"))
-                .show();
-        } catch (RuntimeException ex) {
-            call.reject("Tidak bisa menampilkan pilihan foto: " + ex.getMessage(), "PICKER_FAILED");
+        final String title = call.getString("promptLabelHeader", "Scan struk");
+        final String galleryLabel = call.getString("promptLabelPhoto", "Pilih dari galeri");
+        final String cameraLabel = call.getString("promptLabelPicture", "Ambil foto");
+        final String cancelLabel = call.getString("promptLabelCancel", "Batal");
+        // Capacitor menjalankan @PluginMethod di thread latar "CapacitorPlugins".
+        // AlertDialog.show() dari thread itu tidak pernah terpasang ke layar
+        // (dan tidak melempar error), sehingga panggilan menggantung tanpa
+        // dialog maupun pesan. Dialog wajib ditampilkan di UI thread.
+        Runnable showDialog = () -> {
+            try {
+                new AlertDialog.Builder(activity)
+                    .setTitle(title)
+                    .setItems(new CharSequence[]{galleryLabel, cameraLabel}, (dialog, which) -> {
+                        if (which == 0) {
+                            launchGallery(call);
+                        } else {
+                            launchCamera(call);
+                        }
+                    })
+                    .setNegativeButton(cancelLabel, (dialog, which) -> call.reject("cancelled", "CANCELLED"))
+                    .setOnCancelListener(dialog -> call.reject("cancelled", "CANCELLED"))
+                    .show();
+            } catch (RuntimeException ex) {
+                call.reject("Tidak bisa menampilkan pilihan foto: " + ex.getMessage(), "PICKER_FAILED");
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            showDialog.run();
+        } else {
+            activity.runOnUiThread(showDialog);
         }
     }
 

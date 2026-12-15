@@ -278,15 +278,35 @@ export default function AddTransactionSheet({
 
     // Picker native mengirim base64 lewat bridge, jadi WebView tidak perlu
     // membaca file galeri (jalur yang gagal dengan NotReadableError).
+    // Status+spinner langsung aktif supaya tidak terlihat "tidak ada respon"
+    // selama dialog pilihan native menunggu disentuh pengguna.
+    setScanning(true);
+    setScanStatus("Membuka pilihan foto...");
+    setError("");
     try {
       const dataUrl = await pickPhotoDataUrl();
-      if (dataUrl) await runScan(dataUrl);
+      if (dataUrl) {
+        await runScan(dataUrl);
+      } else {
+        setScanning(false);
+        setScanStatus("");
+      }
     } catch (error) {
-      if (isPickerCancel(error)) return;
+      setScanning(false);
+      if (isPickerCancel(error)) {
+        setScanStatus("");
+        return;
+      }
+      const message = String(error?.message || error || "").trim();
+      // Plugin native tidak tersedia di build ini: jatuh ke pemilih file
+      // bawaan WebView daripada berhenti tanpa respon.
+      if (/not implemented|unable to find plugin|No method found/i.test(message)) {
+        setScanStatus("");
+        fileRef.current?.click();
+        return;
+      }
       setScanStatus("");
-      setError(
-        `Tidak bisa mengambil foto. ${String(error?.message || error || "").trim()}`,
-      );
+      setError(`Tidak bisa mengambil foto. ${message}`);
     }
   }
 
