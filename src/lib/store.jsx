@@ -19,7 +19,11 @@ import {
   seedSettings,
   transactions as seedTransactions,
 } from "../data";
-import { normalizeAccount, normalizeBackup } from "./backup.js";
+import {
+  normalizeAccount,
+  normalizeBackup,
+  normalizeFixedExpenses,
+} from "./backup.js";
 import {
   buildMonthlySeries,
   categoryBreakdown,
@@ -64,6 +68,7 @@ const cleanSettings = {
     syncMode: "manual",
     lastSyncAt: null,
   },
+  fixedExpenses: [],
 };
 
 const baseBudgets = import.meta.env.DEV ? budgetLimits : emptyBudgets;
@@ -197,6 +202,7 @@ function normalizeSettings(raw) {
         ? new Date(cloud.lastSyncAt).toISOString()
         : null,
     },
+    fixedExpenses: normalizeFixedExpenses(source.fixedExpenses),
   };
 }
 

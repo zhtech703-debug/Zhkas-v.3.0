@@ -77,6 +77,30 @@ function normalizeBudgets(raw) {
   return next;
 }
 
+/**
+ * Daftar pengeluaran tetap (Cicilan KPR, Kredit Mobil, dll.) untuk
+ * perencanaan budget. Baris tanpa nama dan tanpa nominal dibuang;
+ * kategori tak dikenal jatuh ke "tagihan".
+ */
+export function normalizeFixedExpenses(raw) {
+  if (!Array.isArray(raw)) return [];
+  const allowedCategories = new Set([...budgetCategoryKeys, "lainnya"]);
+  const rows = [];
+  raw.forEach((item, index) => {
+    if (rows.length >= 20) return;
+    if (!item || typeof item !== "object") return;
+    const name = String(item.name ?? "").trim().slice(0, 40);
+    const amount = Math.max(Math.round(Number(item.amount) || 0), 0);
+    if (!name && amount <= 0) return;
+    const category = allowedCategories.has(item.category) ? item.category : "tagihan";
+    const id =
+      String(item.id ?? "").trim().slice(0, 64) ||
+      `fx-${index + 1}-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 24)}`;
+    rows.push({ id, name, amount, category });
+  });
+  return rows;
+}
+
 function normalizeSettings(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const cloud =
@@ -110,6 +134,7 @@ function normalizeSettings(raw) {
       syncMode: cloud.syncMode === "auto" ? "auto" : "manual",
       lastSyncAt: cloud.lastSyncAt ? String(cloud.lastSyncAt) : null,
     },
+    fixedExpenses: normalizeFixedExpenses(source.fixedExpenses),
   };
 }
 

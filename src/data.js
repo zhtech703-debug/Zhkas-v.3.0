@@ -757,6 +757,7 @@ export const seedSettings = {
     syncMode: "manual",
     lastSyncAt: null,
   },
+  fixedExpenses: [],
 };
 
 export const accentPalettes = {
