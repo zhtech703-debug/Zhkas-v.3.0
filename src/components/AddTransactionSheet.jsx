@@ -16,10 +16,17 @@ import {
 } from "lucide-react";
 import { useFinance } from "../lib/store";
 import { categoryMeta } from "../data";
-import { formatRupiah } from "../lib/format";
+import { formatRupiah, formatRupiahCompact } from "../lib/format";
 import { DEBT_DIRECTIONS } from "../lib/debts";
 import { detectDebtKeyword } from "../lib/debtKeywords";
 import { missingTransactionFields } from "../lib/transactionForm";
+import {
+  buildItemTransactions,
+  buildScanItemNote,
+  shouldOfferItemReview,
+  sumReviewItems,
+  toReviewItems,
+} from "../lib/scanItems.js";
 import {
   loadPosTemplates,
   mergePosTemplates,
@@ -83,6 +90,7 @@ export default function AddTransactionSheet({
   const [scanStatus, setScanStatus] = useState("");
   const [scanning, setScanning] = useState(false);
   const [photoSourceOpen, setPhotoSourceOpen] = useState(false);
+  const [scanReview, setScanReview] = useState(null);
   const [debtRoute, setDebtRoute] = useState(null);
   const fileRef = useRef(null);
   const amountRef = useRef(null);
@@ -169,6 +177,7 @@ export default function AddTransactionSheet({
     setScanning(false);
     setPhotoSourceOpen(false);
     setDebtRoute(null);
+    setScanReview(null);
   }, [open, initialType, accounts, editingTransaction]);
 
   // Mode edit: isi semua kolom dari transaksi tersimpan, termasuk kategori aslinya.
@@ -187,6 +196,7 @@ export default function AddTransactionSheet({
     setScanning(false);
     setPhotoSourceOpen(false);
     setDebtRoute(null);
+    setScanReview(null);
   }, [open, editingTransaction]);
 
   useEffect(() => {
@@ -210,6 +220,7 @@ export default function AddTransactionSheet({
     setScanStatus("Membaca foto struk...");
     setError("");
     setDebtRoute(null);
+    setScanReview(null);
     try {
       const { recognizeReceipt } = await import("../lib/receiptOcr");
       const { parsed } = await recognizeReceipt(source, (msg) =>
@@ -217,10 +228,9 @@ export default function AddTransactionSheet({
       );
       let filled = 0;
       let futureDate = false;
-      if (parsed.amount > 0) { setAmountDigits(String(parsed.amount)); filled++; }
       const merchantName = parsed.merchantName || parsed.name;
-      if (merchantName && !name.trim()) { setName(merchantName); filled++; }
-      if (parsed.date) {
+      const applyParsedDate = () => {
+        if (!parsed.date) return;
         // Jam perangkat bisa meleset, jadi tanggal struk yang "di masa depan"
         // dijepit ke hari ini supaya form tidak terkunci validasi tanggal.
         if (parsed.date.getTime() > endOfToday().getTime()) {
@@ -230,37 +240,67 @@ export default function AddTransactionSheet({
           setDateValue(toDateInputValue(parsed.date));
         }
         filled++;
-      }
-      // Kategori dari jenis struk (belanja/transport/makan/lainnya)
-      // sebagai saran auto-fill; pengguna tetap bisa mengubahnya.
-      if (parsed.categoryKey) {
-        setCategory(parsed.categoryKey);
-        filled++;
-      }
-      if (!account) setAccount(accounts[0]?.bank ?? "");
-      if (!note.trim()) {
-        const parts = [];
-        if (parsed.note) parts.push(parsed.note);
-        else if (merchantName) parts.push(`Scan struk: ${merchantName}`);
-        if (Array.isArray(parsed.items) && parsed.items.length > 0) {
-          const itemText = parsed.items.slice(0, 3).map((it) => it?.name).filter(Boolean).join(", ");
-          if (itemText && !parts.join(" ").includes(itemText)) parts.push(itemText);
+      };
+
+      if (shouldOfferItemReview(parsed)) {
+        // Scan multi-item: tampilkan daftar cek per baris. Pengguna bisa
+        // menyimpan item terpilih sebagai transaksi terpisah, atau kembali
+        // ke total struk lewat tombol di daftar cek.
+        applyParsedDate();
+        if (parsed.categoryKey) setCategory(parsed.categoryKey);
+        if (!account) setAccount(accounts[0]?.bank ?? "");
+        if (type !== "expense") setType("expense");
+        const reviewRows = toReviewItems(parsed);
+        setScanReview({
+          rows: reviewRows,
+          total: parsed.amount,
+          merchantName: merchantName || "",
+          note: parsed.note || "",
+          paymentMethod: parsed.paymentMethod || "Lainnya",
+          referenceNumber: parsed.referenceNumber || null,
+          date: parsed.date || null,
+          categoryKey: parsed.categoryKey || null,
+        });
+        setScanStatus(
+          futureDate
+            ? "Struk terbaca dengan beberapa item. Tanggal struk di masa depan, dipakai tanggal hari ini. Cek tiap baris di bawah."
+            : `Struk terbaca dengan ${reviewRows.length} item. Cek tiap baris di bawah sebelum menyimpan.`,
+        );
+      } else {
+        if (parsed.amount > 0) { setAmountDigits(String(parsed.amount)); filled++; }
+        if (merchantName && !name.trim()) { setName(merchantName); filled++; }
+        applyParsedDate();
+        // Kategori dari jenis struk (belanja/transport/makan/lainnya)
+        // sebagai saran auto-fill; pengguna tetap bisa mengubahnya.
+        if (parsed.categoryKey) {
+          setCategory(parsed.categoryKey);
+          filled++;
         }
-        if (parsed.paymentMethod && parsed.paymentMethod !== "Lainnya") {
-          parts.push(`Bayar: ${parsed.paymentMethod}`);
+        if (!account) setAccount(accounts[0]?.bank ?? "");
+        if (!note.trim()) {
+          const parts = [];
+          if (parsed.note) parts.push(parsed.note);
+          else if (merchantName) parts.push(`Scan struk: ${merchantName}`);
+          if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+            const itemText = parsed.items.slice(0, 3).map((it) => it?.name).filter(Boolean).join(", ");
+            if (itemText && !parts.join(" ").includes(itemText)) parts.push(itemText);
+          }
+          if (parsed.paymentMethod && parsed.paymentMethod !== "Lainnya") {
+            parts.push(`Bayar: ${parsed.paymentMethod}`);
+          }
+          if (parsed.referenceNumber) parts.push(`Ref: ${parsed.referenceNumber}`);
+          const nextNote = parts.join(" · ").trim();
+          if (nextNote) setNote(nextNote.slice(0, 120));
         }
-        if (parsed.referenceNumber) parts.push(`Ref: ${parsed.referenceNumber}`);
-        const nextNote = parts.join(" · ").trim();
-        if (nextNote) setNote(nextNote.slice(0, 120));
+        if (type !== "expense") setType("expense");
+        setScanStatus(
+          filled > 0
+            ? futureDate
+              ? "Struk terbaca. Tanggal struk di masa depan, dipakai tanggal hari ini."
+              : "Struk terbaca. Cek lalu simpan."
+            : "Foto terbaca, tapi nominal/nama belum jelas. Isi manual ya.",
+        );
       }
-      if (type !== "expense") setType("expense");
-      setScanStatus(
-        filled > 0
-          ? futureDate
-            ? "Struk terbaca. Tanggal struk di masa depan, dipakai tanggal hari ini."
-            : "Struk terbaca. Cek lalu simpan."
-          : "Foto terbaca, tapi nominal/nama belum jelas. Isi manual ya.",
-      );
     } catch (err) {
       console.warn("OCR gagal", err);
       setScanStatus("");
@@ -345,6 +385,67 @@ export default function AddTransactionSheet({
       }
       setError(`Tidak bisa mengambil foto. ${message}`);
     }
+  }
+
+  function updateScanRow(key, patch) {
+    setScanReview((current) =>
+      current
+        ? { ...current, rows: current.rows.map((row) => (row.key === key ? { ...row, ...patch } : row)) }
+        : current,
+    );
+  }
+
+  function handleUseScanTotal() {
+    if (!scanReview) return;
+    if (scanReview.total > 0) setAmountDigits(String(scanReview.total));
+    if (scanReview.merchantName && !name.trim()) setName(scanReview.merchantName);
+    if (scanReview.date) {
+      if (scanReview.date.getTime() > endOfToday().getTime()) {
+        setDateValue(toDateInputValue(new Date()));
+      } else {
+        setDateValue(toDateInputValue(scanReview.date));
+      }
+    }
+    if (scanReview.categoryKey) setCategory(scanReview.categoryKey);
+    if (!note.trim()) {
+      const nextNote = buildScanItemNote(scanReview);
+      if (nextNote) setNote(nextNote);
+    }
+    setScanReview(null);
+    setScanStatus("Pakai total struk. Periksa nominalnya lalu tekan Simpan transaksi.");
+    setError("");
+  }
+
+  function handleSaveScanItems() {
+    if (!scanReview) return;
+    const inputs = buildItemTransactions(scanReview.rows, {
+      date: previewDate,
+      account,
+      category: scanReview.categoryKey || category,
+      pos: scanReview.merchantName || pos,
+      note: buildScanItemNote(scanReview),
+    });
+    if (!inputs.length) {
+      setError("Pilih minimal satu item dulu.");
+      return;
+    }
+    let saved = 0;
+    let last = null;
+    for (const input of inputs) {
+      const tx = addTransaction(input);
+      if (tx) {
+        saved += 1;
+        last = tx;
+      }
+    }
+    if (!saved) {
+      setError("Transaksi belum bisa disimpan. Cek kembali datanya.");
+      return;
+    }
+    rememberCurrentPos();
+    setScanReview(null);
+    onSaved?.(last || { amount: sumReviewItems(scanReview.rows), name: scanReview.merchantName || "Struk" });
+    onClose();
   }
 
   const previewDate = useMemo(() => {
@@ -548,6 +649,72 @@ export default function AddTransactionSheet({
               )}
               {scanStatus && (
                 <p className="mt-2 text-[8.5px] font-medium text-sky-100/80">{scanStatus}</p>
+              )}
+              {scanReview && (
+                <div className="mt-3 rounded-[18px] border border-sky-200/20 bg-sky-300/[0.06] p-3">
+                  <p className="text-[11px] font-semibold text-slate-100">
+                    Cek item struk ({scanReview.rows.length} item)
+                  </p>
+                  <div className="mt-2 space-y-1.5">
+                    {scanReview.rows.map((row) => (
+                      <label key={row.key} className="flex items-center gap-2 rounded-[12px] bg-white/[0.03] px-2.5 py-2">
+                        <input
+                          type="checkbox"
+                          checked={row.checked}
+                          onChange={(event) => updateScanRow(row.key, { checked: event.target.checked })}
+                          className="h-4 w-4 shrink-0 accent-[#CFEDFF]"
+                          aria-label={`Pilih ${row.name}`}
+                        />
+                        <input
+                          type="text"
+                          value={row.name}
+                          onChange={(event) => updateScanRow(row.key, { name: event.target.value })}
+                          aria-label="Nama item"
+                          className="min-w-0 flex-1 bg-transparent text-[11.5px] font-medium text-white outline-none"
+                        />
+                        {(row.qty > 1 || row.unitPrice) && (
+                          <span className="shrink-0 text-[9px] tabular-nums text-slate-500">
+                            {row.qty} × {formatRupiahCompact(row.unitPrice || 0)}
+                          </span>
+                        )}
+                        <span className="shrink-0 text-[10px] text-slate-500">Rp</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={formatDigits(row.amount)}
+                          onChange={(event) =>
+                            updateScanRow(row.key, { amount: event.target.value.replace(/\D/g, "").slice(0, 12) })
+                          }
+                          aria-label={`Nominal ${row.name}`}
+                          className="w-24 shrink-0 bg-transparent text-right text-[11.5px] font-semibold tabular-nums text-white outline-none"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-[10px] tabular-nums text-slate-400">
+                    Total terpilih {formatRupiah(sumReviewItems(scanReview.rows))} dari total struk{" "}
+                    {formatRupiah(scanReview.total)}
+                    {sumReviewItems(scanReview.rows) !== scanReview.total &&
+                      " — selisih bisa dari pajak/diskon/biaya di luar item."}
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveScanItems}
+                      disabled={scanReview.rows.filter((r) => r.checked).length === 0}
+                      className="rounded-full bg-[#CFEDFF] px-4 py-2 text-[10px] font-bold text-[#07131F] transition hover:bg-[#E2F6FF] disabled:opacity-60"
+                    >
+                      Simpan {scanReview.rows.filter((r) => r.checked).length} transaksi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleUseScanTotal}
+                      className="rounded-full border border-white/[0.12] px-3.5 py-2 text-[10px] font-semibold text-slate-200 transition hover:bg-white/[0.06]"
+                    >
+                      Pakai total struk saja
+                    </button>
+                  </div>
+                </div>
               )}
             </>
           )}
