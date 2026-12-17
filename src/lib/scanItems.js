@@ -61,7 +61,7 @@ export function buildItemTransactions(rows, ctx = {}) {
     .map((row) => ({
       name: String(row?.name || "").trim().slice(0, 80),
       amount: cleanAmount(row?.amount),
-      category: ctx.category || "lainnya",
+      category: row?.category || ctx.category || "lainnya",
       account: ctx.account || "",
       pos: ctx.pos || "",
       note: ctx.note || "",

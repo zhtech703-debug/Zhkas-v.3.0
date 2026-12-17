@@ -89,6 +89,22 @@ test("edited row amounts are used as-is and zero amounts are excluded", () => {
   assert.equal(inputs[0].amount, 5000);
 });
 
+test("row category wins over the shared scan context category", () => {
+  const rows = [
+    { key: "a", name: "Kopi", amount: 18_000, qty: 1, unitPrice: 18_000, category: "makan", checked: true },
+    { key: "b", name: "Bensin", amount: 50_000, qty: 1, unitPrice: 50_000, category: "transport", checked: true },
+  ];
+  const inputs = buildItemTransactions(rows, {
+    date: new Date(),
+    account: "",
+    category: "belanja",
+    pos: "",
+    note: "",
+  });
+  assert.equal(inputs[0].category, "makan");
+  assert.equal(inputs[1].category, "transport");
+});
+
 test("scan note joins merchant, payment method, and reference", () => {
   assert.equal(
     buildScanItemNote({ merchantName: "INDOMARET", paymentMethod: "QRIS", referenceNumber: "ABC123", note: "" }),

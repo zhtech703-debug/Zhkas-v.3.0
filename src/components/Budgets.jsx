@@ -1,5 +1,7 @@
+import { useMemo } from "react";
 import {
   ArrowUpRight,
+  Bell,
   Lightbulb,
   PencilLine,
   Sparkles,
@@ -12,19 +14,30 @@ import {
   formatRupiah,
   formatRupiahCompact,
 } from "../lib/format";
+import { fixedDueInfo } from "../lib/budgetPlan.js";
 import CategoryIcon from "./CategoryIcon";
 import ProgressRing from "./ProgressRing";
 
-export default function Budgets({ onOpenCategory, onOpenBudget, onNotify }) {
+export default function Budgets({ onOpenCategory, onOpenBudget, onNotify, onCatatFixed }) {
   const {
     budgetCategories,
     budgetPercent,
     monthlyExpense,
+    settings,
     totalBudget,
     totalRemaining,
     totalSpent,
+    transactions,
   } = useFinance();
   const now = new Date();
+  const reminders = useMemo(
+    () =>
+      fixedDueInfo(settings.fixedExpenses || [], transactions, now, settings.paydayDay || 1).filter(
+        (item) => item.status === "overdue" || item.status === "due-soon",
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings.fixedExpenses, settings.paydayDay, transactions],
+  );
   const daysInMonth = new Date(
     now.getFullYear(),
     now.getMonth() + 1,
@@ -132,6 +145,45 @@ export default function Budgets({ onOpenCategory, onOpenBudget, onNotify }) {
           </div>
         </div>
       </section>
+
+      {reminders.length > 0 && (
+        <section className="mt-5 px-5">
+          <div className="rounded-[22px] border border-[#FFCE8F]/25 bg-[#FFCE8F]/[0.07] p-4">
+            <div className="flex items-center gap-2">
+              <Bell size={14} strokeWidth={2} className="text-[#FFCE8F]" />
+              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#FFCE8F]">
+                Pengeluaran tetap
+              </p>
+            </div>
+            <div className="mt-2.5 space-y-2">
+              {reminders.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-2.5 rounded-[14px] bg-white/[0.04] px-3 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11.5px] font-semibold text-slate-100">{item.name}</p>
+                    <p className="text-[10px] font-medium text-slate-400">
+                      {item.status === "overdue"
+                        ? `Jatuh tempo ${item.dueDate.getDate()} ${item.dueDate.toLocaleDateString("id-ID", { month: "short" })} — sudah lewat`
+                        : `Jatuh tempo ${item.daysUntilDue === 0 ? "hari ini" : `dalam ${item.daysUntilDue} hari`} (tgl ${item.dueDay})`}
+                      {" · "}
+                      {formatRupiah(item.amount)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCatatFixed?.(item)}
+                    className="shrink-0 rounded-full bg-[#FFCE8F] px-3 py-1.5 text-[10px] font-bold text-[#2A1A05] transition hover:bg-[#FFDCA8] active:scale-95"
+                  >
+                    Catat
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       <section data-fold="half" className="mt-7 px-5">
         <div className="flex items-end justify-between">

@@ -758,6 +758,8 @@ export const seedSettings = {
     lastSyncAt: null,
   },
   fixedExpenses: [],
+  paydayDay: 1,
+  storeShortcuts: [],
 };
 
 export const accentPalettes = {

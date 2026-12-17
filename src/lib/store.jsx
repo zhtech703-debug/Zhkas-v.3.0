@@ -24,6 +24,8 @@ import {
   normalizeBackup,
   normalizeFixedExpenses,
 } from "./backup.js";
+import { getBudgetPeriod } from "./budgetPlan.js";
+import { normalizeStoreShortcuts } from "./quickEntry.js";
 import {
   buildMonthlySeries,
   categoryBreakdown,
@@ -69,6 +71,8 @@ const cleanSettings = {
     lastSyncAt: null,
   },
   fixedExpenses: [],
+  paydayDay: 1,
+  storeShortcuts: [],
 };
 
 const baseBudgets = import.meta.env.DEV ? budgetLimits : emptyBudgets;
@@ -203,6 +207,8 @@ function normalizeSettings(raw) {
         : null,
     },
     fixedExpenses: normalizeFixedExpenses(source.fixedExpenses),
+    paydayDay: Math.min(28, Math.max(1, Math.round(Number(source.paydayDay) || 1))),
+    storeShortcuts: normalizeStoreShortcuts(source.storeShortcuts),
   };
 }
 
@@ -983,8 +989,15 @@ export function FinanceProvider({ children }) {
       .filter((transaction) => transaction.type === "income")
       .reduce((total, transaction) => total + transaction.amount, 0);
 
+    // Progress budget mengikuti periode gajian (paydayDay), bukan bulan kalender.
+    const budgetPeriod = getBudgetPeriod(now, settings.paydayDay);
+    const inBudgetPeriod = transactions.filter(
+      (transaction) =>
+        transaction.date >= budgetPeriod.start && transaction.date <= budgetPeriod.end,
+    );
+
     const budgetCategories = Object.entries(budgets).map(([category, limit]) => {
-      const spent = thisMonth
+      const spent = inBudgetPeriod
         .filter(
           (transaction) =>
             transaction.type === "expense" && transaction.category === category,

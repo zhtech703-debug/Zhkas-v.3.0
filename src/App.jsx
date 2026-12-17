@@ -264,9 +264,9 @@ export default function App() {
     changeTab("transactions");
   }
 
-  const openAddSheet = useCallback((type = "expense") => {
+  const openAddSheet = useCallback((type = "expense", prefill = null) => {
     setSelectedTransaction(null);
-    setAddSheet({ open: true, type, transaction: null });
+    setAddSheet({ open: true, type, transaction: null, prefill });
   }, []);
 
   const openEditSheet = useCallback((transaction) => {
@@ -279,7 +279,7 @@ export default function App() {
   }, []);
 
   const closeAddSheet = useCallback(() => {
-    setAddSheet((current) => ({ ...current, open: false, transaction: null }));
+    setAddSheet((current) => ({ ...current, open: false, transaction: null, prefill: null }));
   }, []);
 
   const openImportSheet = useCallback(() => {
@@ -452,6 +452,13 @@ export default function App() {
                   onOpenCategory={openCategory}
                   onOpenBudget={() => setBudgetOpen(true)}
                   onNotify={notify}
+                  onCatatFixed={(item) =>
+                    openAddSheet("expense", {
+                      name: item.name,
+                      amount: item.amount,
+                      category: item.category,
+                    })
+                  }
                 />
               )}
               {activeTab === "settings" && (
@@ -508,6 +515,7 @@ export default function App() {
           <AddTransactionSheet
             open={addSheet.open}
             initialType={addSheet.type}
+            initialPrefill={addSheet.prefill ?? null}
             editingTransaction={addSheet.transaction ?? null}
             onClose={closeAddSheet}
             onSaved={handleTransactionSaved}

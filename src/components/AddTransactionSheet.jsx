@@ -13,6 +13,7 @@ import {
   StickyNote,
   Tag,
   X,
+  Zap,
 } from "lucide-react";
 import { useFinance } from "../lib/store";
 import { categoryMeta } from "../data";
@@ -27,6 +28,11 @@ import {
   sumReviewItems,
   toReviewItems,
 } from "../lib/scanItems.js";
+import {
+  normalizeStoreShortcuts,
+  parseQuickEntryLines,
+  suggestCategoryForName,
+} from "../lib/quickEntry.js";
 import {
   loadPosTemplates,
   mergePosTemplates,
@@ -72,8 +78,10 @@ export default function AddTransactionSheet({
   onUpdated,
   onDebtSaved,
   onOpenAccountSettings,
+  initialPrefill = null,
 }) {
-  const { accounts, transactions, addTransaction, addDebt, updateTransaction } = useFinance();
+  const { accounts, transactions, settings, addTransaction, addDebt, updateTransaction, updateSettings } =
+    useFinance();
   const isEditing = Boolean(editingTransaction);
   const [type, setType] = useState(initialType);
   const [amountDigits, setAmountDigits] = useState("");
@@ -91,6 +99,9 @@ export default function AddTransactionSheet({
   const [scanning, setScanning] = useState(false);
   const [photoSourceOpen, setPhotoSourceOpen] = useState(false);
   const [scanReview, setScanReview] = useState(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickText, setQuickText] = useState("");
+  const [shortcutDraft, setShortcutDraft] = useState({ shortcut: "", name: "", category: "lainnya" });
   const [debtRoute, setDebtRoute] = useState(null);
   const fileRef = useRef(null);
   const amountRef = useRef(null);
@@ -152,6 +163,12 @@ export default function AddTransactionSheet({
     return filtered.slice(0, 4);
   }, [transactions, type, name]);
 
+  const nameCategoryHint = useMemo(() => {
+    if (isEditing || type !== "expense") return null;
+    const suggested = suggestCategoryForName(name, transactions);
+    return suggested && suggested !== category ? suggested : null;
+  }, [name, transactions, isEditing, type, category]);
+
   function applyTemplate(tx) {
     setName(tx.name);
     if (tx.category !== "pemasukan") setCategory(tx.category);
@@ -178,6 +195,14 @@ export default function AddTransactionSheet({
     setPhotoSourceOpen(false);
     setDebtRoute(null);
     setScanReview(null);
+    setQuickOpen(false);
+    if (initialPrefill) {
+      if (initialPrefill.name) setName(initialPrefill.name);
+      if (initialPrefill.amount) {
+        setAmountDigits(String(Math.round(Number(initialPrefill.amount) || 0)));
+      }
+      if (initialPrefill.category) setCategory(initialPrefill.category);
+    }
   }, [open, initialType, accounts, editingTransaction]);
 
   // Mode edit: isi semua kolom dari transaksi tersimpan, termasuk kategori aslinya.
@@ -252,10 +277,18 @@ export default function AddTransactionSheet({
         if (type !== "expense") setType("expense");
         const reviewRows = toReviewItems(parsed);
         setScanReview({
+          source: "scan",
           rows: reviewRows,
           total: parsed.amount,
           merchantName: merchantName || "",
           note: parsed.note || "",
+          noteText: buildScanItemNote({
+            merchantName: merchantName || "",
+            paymentMethod: parsed.paymentMethod || "Lainnya",
+            referenceNumber: parsed.referenceNumber || null,
+            note: parsed.note || "",
+          }),
+          posText: merchantName || "",
           paymentMethod: parsed.paymentMethod || "Lainnya",
           referenceNumber: parsed.referenceNumber || null,
           date: parsed.date || null,
@@ -422,8 +455,11 @@ export default function AddTransactionSheet({
       date: previewDate,
       account,
       category: scanReview.categoryKey || category,
-      pos: scanReview.merchantName || pos,
-      note: buildScanItemNote(scanReview),
+      pos:
+        scanReview.source === "quick"
+          ? scanReview.posText || pos
+          : scanReview.merchantName || pos,
+      note: scanReview.noteText || buildScanItemNote(scanReview),
     });
     if (!inputs.length) {
       setError("Pilih minimal satu item dulu.");
@@ -446,6 +482,49 @@ export default function AddTransactionSheet({
     setScanReview(null);
     onSaved?.(last || { amount: sumReviewItems(scanReview.rows), name: scanReview.merchantName || "Struk" });
     onClose();
+  }
+
+  function handleQuickParse() {
+    const rows = parseQuickEntryLines(quickText, {
+      transactions,
+      shortcuts: settings.storeShortcuts || [],
+    });
+    if (!rows.length) {
+      setError("Tulis minimal satu baris berisi nama dan harga, mis. kopi 18.");
+      return;
+    }
+    setError("");
+    setScanReview({
+      source: "quick",
+      rows,
+      total: rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
+      merchantName: "",
+      note: "Catat cepat",
+      noteText: "Catat cepat",
+      posText: pos,
+      paymentMethod: "Lainnya",
+      referenceNumber: null,
+      date: null,
+      categoryKey: null,
+    });
+    setScanStatus(
+      `Catat cepat: ${rows.length} baris terbaca. Cek tiap baris di bawah sebelum menyimpan.`,
+    );
+  }
+
+  function handleAddShortcut() {
+    if (!shortcutDraft.shortcut.trim() || !shortcutDraft.name.trim()) return;
+    updateSettings({
+      storeShortcuts: normalizeStoreShortcuts([
+        ...(settings.storeShortcuts || []),
+        {
+          shortcut: shortcutDraft.shortcut.trim(),
+          name: shortcutDraft.name.trim(),
+          category: shortcutDraft.category,
+        },
+      ]),
+    });
+    setShortcutDraft({ shortcut: "", name: "", category: "lainnya" });
   }
 
   const previewDate = useMemo(() => {
@@ -620,6 +699,18 @@ export default function AddTransactionSheet({
                   {scanning ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
                   {scanning ? "Membaca struk..." : "Scan foto struk"}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickOpen((value) => !value);
+                    setPhotoSourceOpen(false);
+                  }}
+                  disabled={scanning}
+                  className="inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-[9px] font-semibold text-slate-200 transition hover:bg-white/[0.08] disabled:opacity-60"
+                >
+                  <Zap size={13} />
+                  Catat cepat
+                </button>
                 <span className="text-[8px] text-slate-500">Isi otomatis nominal/nama/tanggal</span>
               </div>
               {photoSourceOpen && !scanning && (
@@ -650,10 +741,117 @@ export default function AddTransactionSheet({
               {scanStatus && (
                 <p className="mt-2 text-[8.5px] font-medium text-sky-100/80">{scanStatus}</p>
               )}
+              {quickOpen && !scanning && (
+                <div className="mt-3 rounded-[18px] border border-white/[0.08] bg-white/[0.03] p-3">
+                  <p className="text-[11px] font-semibold text-slate-100">Catat cepat via teks</p>
+                  <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                    Satu baris per transaksi. Angka polos kecil berarti ribuan: "kopi 18" = Rp18.000. Juga bisa 50rb, 18.000, atau 1,5jt.
+                  </p>
+                  <textarea
+                    value={quickText}
+                    onChange={(event) => setQuickText(event.target.value)}
+                    rows={4}
+                    placeholder={"kopi 18\nbensin 50rb\n2x roti 7000"}
+                    aria-label="Catatan cepat beberapa baris"
+                    className="mt-2 w-full resize-none rounded-[13px] border border-white/[0.08] bg-[#0B1520] px-3 py-2.5 text-[12px] leading-relaxed text-white outline-none placeholder:text-slate-600 focus:border-sky-200/30"
+                  />
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleQuickParse}
+                      className="rounded-full bg-[#CFEDFF] px-4 py-2 text-[10px] font-bold text-[#07131F] transition hover:bg-[#E2F6FF] active:scale-[0.97]"
+                    >
+                      Periksa baris
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickOpen(false)}
+                      className="rounded-full px-3 py-2 text-[10px] font-medium text-slate-400 transition hover:text-slate-200"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                  <div className="mt-3 border-t border-white/[0.06] pt-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">
+                      Singkatan toko
+                    </p>
+                    {(settings.storeShortcuts || []).length > 0 ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {(settings.storeShortcuts || []).map((sc) => (
+                          <span
+                            key={sc.id}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-white/[0.04] py-1 pl-2.5 pr-1.5 text-[10px] font-medium text-slate-200"
+                          >
+                            {sc.shortcut} → {sc.name}
+                            <button
+                              type="button"
+                              aria-label={`Hapus singkatan ${sc.shortcut}`}
+                              onClick={() =>
+                                updateSettings({
+                                  storeShortcuts: normalizeStoreShortcuts(
+                                    (settings.storeShortcuts || []).filter((x) => x.id !== sc.id),
+                                  ),
+                                })
+                              }
+                              className="grid h-4 w-4 place-items-center rounded-full text-slate-500 transition hover:text-[#FFC2C2]"
+                            >
+                              <X size={10} strokeWidth={2.4} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                        Belum ada singkatan. Contoh: ketik "mcd" terbaca "McDonalds".
+                      </p>
+                    )}
+                    <div className="mt-2 grid grid-cols-[84px_1fr_104px_auto] gap-1.5">
+                      <input
+                        type="text"
+                        value={shortcutDraft.shortcut}
+                        onChange={(event) => setShortcutDraft((d) => ({ ...d, shortcut: event.target.value }))}
+                        placeholder="mcd"
+                        aria-label="Singkatan"
+                        className="rounded-[10px] border border-white/[0.07] bg-[#0B1520] px-2 py-1.5 text-[11px] text-white outline-none placeholder:text-slate-600"
+                      />
+                      <input
+                        type="text"
+                        value={shortcutDraft.name}
+                        onChange={(event) => setShortcutDraft((d) => ({ ...d, name: event.target.value }))}
+                        placeholder="McDonalds"
+                        aria-label="Nama lengkap toko"
+                        className="rounded-[10px] border border-white/[0.07] bg-[#0B1520] px-2 py-1.5 text-[11px] text-white outline-none placeholder:text-slate-600"
+                      />
+                      <select
+                        value={shortcutDraft.category}
+                        onChange={(event) => setShortcutDraft((d) => ({ ...d, category: event.target.value }))}
+                        aria-label="Kategori singkatan"
+                        className="rounded-[10px] border border-white/[0.07] bg-[#0B1520] px-1.5 py-1.5 text-[11px] text-slate-200 outline-none"
+                      >
+                        {expenseCategories.map((key) => (
+                          <option key={key} value={key}>
+                            {categoryMeta[key]?.label ?? key}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleAddShortcut}
+                        disabled={!shortcutDraft.shortcut.trim() || !shortcutDraft.name.trim()}
+                        className="rounded-[10px] bg-white/[0.07] px-3 py-1.5 text-[10.5px] font-bold text-slate-100 transition hover:bg-white/[0.12] disabled:opacity-50"
+                      >
+                        Tambah
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               {scanReview && (
                 <div className="mt-3 rounded-[18px] border border-sky-200/20 bg-sky-300/[0.06] p-3">
                   <p className="text-[11px] font-semibold text-slate-100">
-                    Cek item struk ({scanReview.rows.length} item)
+                    {scanReview.source === "quick"
+                      ? `Cek baris catatan cepat (${scanReview.rows.length})`
+                      : `Cek item struk (${scanReview.rows.length} item)`}
                   </p>
                   <div className="mt-2 space-y-1.5">
                     {scanReview.rows.map((row) => (
@@ -672,6 +870,11 @@ export default function AddTransactionSheet({
                           aria-label="Nama item"
                           className="min-w-0 flex-1 bg-transparent text-[11.5px] font-medium text-white outline-none"
                         />
+                        {row.category && (
+                          <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[9px] font-medium text-slate-300">
+                            {categoryMeta[row.category]?.label ?? row.category}
+                          </span>
+                        )}
                         {(row.qty > 1 || row.unitPrice) && (
                           <span className="shrink-0 text-[9px] tabular-nums text-slate-500">
                             {row.qty} × {formatRupiahCompact(row.unitPrice || 0)}
@@ -691,12 +894,14 @@ export default function AddTransactionSheet({
                       </label>
                     ))}
                   </div>
-                  <p className="mt-2 text-[10px] tabular-nums text-slate-400">
-                    Total terpilih {formatRupiah(sumReviewItems(scanReview.rows))} dari total struk{" "}
-                    {formatRupiah(scanReview.total)}
-                    {sumReviewItems(scanReview.rows) !== scanReview.total &&
-                      " — selisih bisa dari pajak/diskon/biaya di luar item."}
-                  </p>
+                  {scanReview.source !== "quick" && (
+                    <p className="mt-2 text-[10px] tabular-nums text-slate-400">
+                      Total terpilih {formatRupiah(sumReviewItems(scanReview.rows))} dari total struk{" "}
+                      {formatRupiah(scanReview.total)}
+                      {sumReviewItems(scanReview.rows) !== scanReview.total &&
+                        " — selisih bisa dari pajak/diskon/biaya di luar item."}
+                    </p>
+                  )}
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -706,13 +911,15 @@ export default function AddTransactionSheet({
                     >
                       Simpan {scanReview.rows.filter((r) => r.checked).length} transaksi
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleUseScanTotal}
-                      className="rounded-full border border-white/[0.12] px-3.5 py-2 text-[10px] font-semibold text-slate-200 transition hover:bg-white/[0.06]"
-                    >
-                      Pakai total struk saja
-                    </button>
+                    {scanReview.source !== "quick" && (
+                      <button
+                        type="button"
+                        onClick={handleUseScanTotal}
+                        className="rounded-full border border-white/[0.12] px-3.5 py-2 text-[10px] font-semibold text-slate-200 transition hover:bg-white/[0.06]"
+                      >
+                        Pakai total struk saja
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -817,6 +1024,18 @@ export default function AddTransactionSheet({
                   </button>
                 ))}
               </div>
+            )}
+            {nameCategoryHint && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory(nameCategoryHint);
+                  setError("");
+                }}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-sky-200/20 bg-sky-300/[0.08] px-2.5 py-1.5 text-[10px] font-semibold text-sky-100 transition hover:bg-sky-300/[0.14]"
+              >
+                Biasanya {categoryMeta[nameCategoryHint]?.label ?? nameCategoryHint} — pakai kategori ini
+              </button>
             )}
           </div>
 

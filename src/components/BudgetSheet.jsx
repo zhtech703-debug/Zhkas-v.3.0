@@ -58,6 +58,7 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
   } = useFinance();
   const [values, setValues] = useState({});
   const [salary, setSalary] = useState("");
+  const [paydayDay, setPaydayDay] = useState("1");
   const [savingsPct, setSavingsPct] = useState("20");
   const [fixedRows, setFixedRows] = useState([]);
   const [error, setError] = useState("");
@@ -74,6 +75,7 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
       ),
     );
     setSalary(String(Math.round(Number(settings.incomeTarget) || 0)));
+    setPaydayDay(String(Math.round(Number(settings.paydayDay) || 1)));
     setSavingsPct(String(Math.round(Number(settings.savingsTargetPercent) || 20)));
     setFixedRows(
       (settings.fixedExpenses ?? []).map((item) => ({
@@ -81,6 +83,7 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
         name: item.name,
         amount: String(Math.round(Number(item.amount) || 0)),
         category: item.category,
+        dueDay: item.dueDay ? String(item.dueDay) : "",
       })),
     );
     setError("");
@@ -191,12 +194,14 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
     updateSettings({
       incomeTarget: Math.max(Math.round(Number(salary || 0)), 0),
       savingsTargetPercent: Math.min(Math.max(Math.round(Number(savingsPct || 0)), 0), 100),
+      paydayDay: Math.min(28, Math.max(1, Math.round(Number(paydayDay) || 1))),
       fixedExpenses: normalizeFixedExpenses(
         fixedRows.map((row) => ({
           id: row.id,
           name: row.name,
           amount: Number(row.amount || 0),
           category: row.category,
+          dueDay: row.dueDay === "" || row.dueDay === undefined ? null : Number(row.dueDay),
         })),
       ),
     });
@@ -229,7 +234,9 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
       badge={
         <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/15 bg-sky-300/[0.08] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-glacier">
           <Wallet size={11} strokeWidth={2.1} />
-          Bulan berjalan
+          {Math.min(28, Math.max(1, Math.round(Number(paydayDay) || 1))) === 1
+            ? "Bulan berjalan"
+            : `Periode gajian tgl ${Math.min(28, Math.max(1, Math.round(Number(paydayDay) || 1)))}`}
         </span>
       }
     >
@@ -264,7 +271,7 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
           <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
             1. Gaji & tabungan
           </p>
-          <div className="mt-2 grid grid-cols-[1fr_110px] gap-2">
+          <div className="mt-2 grid grid-cols-[1fr_96px_96px] gap-2">
             <div className="flex items-center gap-2 rounded-[13px] border border-white/[0.06] bg-white/[0.025] px-2.5 py-2 focus-within:border-sky-200/25">
               <span className="text-[11px] font-medium text-slate-400">Rp</span>
               <input
@@ -298,7 +305,27 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
               />
               <span className="text-[11px] font-medium text-slate-400">%</span>
             </div>
+            <div className="flex items-center gap-2 rounded-[13px] border border-white/[0.06] bg-white/[0.025] px-2.5 py-2 focus-within:border-sky-200/25">
+              <span className="text-[11px] font-medium text-slate-400">Gajian</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={paydayDay}
+                onChange={(event) => {
+                  setPaydayDay(event.target.value.replace(/\D/g, "").slice(0, 2));
+                  setError("");
+                  setHint("");
+                }}
+                aria-label="Tanggal gajian"
+                placeholder="1"
+                className="w-full bg-transparent text-[12.5px] font-semibold text-white tabular-nums outline-none placeholder:text-slate-600"
+              />
+              <span className="text-[11px] font-medium text-slate-400">tgl</span>
+            </div>
           </div>
+          <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
+            Periode budget berjalan mengikuti tanggal gajian (1 = bulan kalender).
+          </p>
         </section>
 
         <section className="mt-5">
@@ -373,6 +400,18 @@ export default function BudgetSheet({ open, onClose, onSaved }) {
                       className="w-full bg-transparent text-[12px] font-semibold text-white tabular-nums outline-none placeholder:text-slate-600"
                     />
                   </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={row.dueDay ?? ""}
+                    onChange={(event) =>
+                      updateFixedRow(row.id, { dueDay: event.target.value.replace(/\D/g, "").slice(0, 2) })
+                    }
+                    placeholder="Tgl"
+                    aria-label={`Tanggal jatuh tempo ${row.name || "pengeluaran tetap"}`}
+                    title="Tanggal jatuh tempo (opsional)"
+                    className="w-14 shrink-0 rounded-[11px] border border-white/[0.06] bg-white/[0.025] px-2 py-1.5 text-center text-[11px] font-semibold tabular-nums text-white outline-none placeholder:text-slate-600"
+                  />
                   <select
                     value={row.category}
                     onChange={(event) => updateFixedRow(row.id, { category: event.target.value })}

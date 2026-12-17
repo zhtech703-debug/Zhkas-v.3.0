@@ -8,6 +8,7 @@ import {
   seedSettings,
 } from "../data.js";
 import { DEBT_DIRECTIONS, debtPaid } from "./debts.js";
+import { normalizeStoreShortcuts } from "./quickEntry.js";
 
 /**
  * Backup, restore, ekspor CSV, dan berbagi file — semuanya lokal di browser.
@@ -93,10 +94,12 @@ export function normalizeFixedExpenses(raw) {
     const amount = Math.max(Math.round(Number(item.amount) || 0), 0);
     if (!name && amount <= 0) return;
     const category = allowedCategories.has(item.category) ? item.category : "tagihan";
+    const dueRaw = Math.round(Number(item.dueDay));
+    const dueDay = dueRaw >= 1 && dueRaw <= 28 ? dueRaw : null;
     const id =
       String(item.id ?? "").trim().slice(0, 64) ||
       `fx-${index + 1}-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 24)}`;
-    rows.push({ id, name, amount, category });
+    rows.push({ id, name, amount, category, dueDay });
   });
   return rows;
 }
@@ -135,6 +138,8 @@ function normalizeSettings(raw) {
       lastSyncAt: cloud.lastSyncAt ? String(cloud.lastSyncAt) : null,
     },
     fixedExpenses: normalizeFixedExpenses(source.fixedExpenses),
+    paydayDay: Math.min(28, Math.max(1, Math.round(Number(source.paydayDay) || 1))),
+    storeShortcuts: normalizeStoreShortcuts(source.storeShortcuts),
   };
 }
 
