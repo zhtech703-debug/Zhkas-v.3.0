@@ -26,6 +26,17 @@ test("parses income notification", () => {
   assert.equal(p.amount, 150000);
 });
 
+test("parses GoPay expense notification", () => {
+  const p = parseFinanceNotification({
+    packageName: "com.gojek.gopay",
+    title: "GoPay",
+    text: "Pembayaran Rp100.000 di WARUNG",
+  });
+  assert.equal(p.account, "GoPay");
+  assert.equal(p.amount, 100000);
+  assert.equal(p.direction, "expense");
+});
+
 test("ignores promo/non-finance notifications", () => {
   const p = parseFinanceNotification({ packageName: "com.bca.mobile", title: "Promo", text: "Diskon hingga 50% ayo belanja" });
   assert.equal(p, null);

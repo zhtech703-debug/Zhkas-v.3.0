@@ -14,7 +14,7 @@ const SOURCE_RULES = [
   { key: "permata", label: "Permata", packages: ["com.permata"], senders: ["permata"], account: "Permata" },
   { key: "jago", label: "Jago", packages: ["com.jago"], senders: ["jago"], account: "Jago" },
   { key: "seabank", label: "SeaBank", packages: ["com.seabank"], senders: ["seabank"], account: "SeaBank" },
-  { key: "gopay", label: "GoPay", packages: ["com.gojek.app", "com.gopay"], senders: ["gopay", "gojek"], account: "GoPay" },
+  { key: "gopay", label: "GoPay", packages: ["com.gojek.gopay", "com.gojek.gopaymerchant", "com.gopay"], senders: ["gopay", "gojek"], account: "GoPay" },
   { key: "ovo", label: "OVO", packages: ["ovo.id"], senders: ["ovo"], account: "OVO" },
   { key: "dana", label: "DANA", packages: ["id.dana"], senders: ["dana"], account: "DANA" },
   { key: "shopeepay", label: "ShopeePay", packages: ["com.shopee.id"], senders: ["shopeepay", "shopee"], account: "ShopeePay" },

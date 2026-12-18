@@ -35,7 +35,8 @@ public class ZhkasNotificationListener extends NotificationListenerService {
             "com.permatamobile.permataone",
             "com.jago.digitalbanking",
             "com.seabank.id",
-            "com.gojek.app",
+            "com.gojek.gopay",
+            "com.gojek.gopaymerchant",
             "ovo.id",
             "id.dana",
             "com.shopee.id"
