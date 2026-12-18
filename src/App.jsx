@@ -9,6 +9,8 @@ import { Plus } from "lucide-react";
 import AddTransactionSheet from "./components/AddTransactionSheet";
 import BottomNav from "./components/BottomNav";
 import BudgetSheet from "./components/BudgetSheet";
+import SubscriptionsSheet from "./components/SubscriptionsSheet";
+import NotificationInboxSheet from "./components/NotificationInboxSheet";
 import Budgets from "./components/Budgets";
 import CloudSheet from "./components/CloudSheet";
 import DataSheet from "./components/DataSheet";
@@ -67,6 +69,8 @@ export default function App() {
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [cloudOpen, setCloudOpen] = useState(false);
+  const [subsOpen, setSubsOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
   const scrollRef = useRef(null);
   const pendingScrollRef = useRef(null);
   const isNative =
@@ -316,6 +320,16 @@ export default function App() {
     setCloudOpen(true);
   }, []);
 
+  const openSubsSheet = useCallback(() => {
+    setSelectedTransaction(null);
+    setSubsOpen(true);
+  }, []);
+
+  const openNotifSheet = useCallback(() => {
+    setSelectedTransaction(null);
+    setNotifOpen(true);
+  }, []);
+
   function handleTransactionSaved(transaction) {
     closeAddSheet();
     notify(
@@ -424,6 +438,8 @@ export default function App() {
                   onOpenAccountSettings={openAccountSettings}
                   onOpenExport={openExportSheet}
                   onOpenCloud={openCloudSheet}
+                  onOpenSubs={openSubsSheet}
+                  onOpenNotif={openNotifSheet}
                   onNotify={notify}
                   onSelectTransaction={setSelectedTransaction}
                   onShowAllTransactions={showAllTransactions}
@@ -466,6 +482,8 @@ export default function App() {
                   onOpenData={openDataSheet}
                   onOpenExport={openExportSheet}
                   onOpenCloud={openCloudSheet}
+                  onOpenSubs={openSubsSheet}
+                  onOpenNotif={openNotifSheet}
                   onOpenWallet={openWalletOnly}
                   onNavigate={navigate}
                   onNotify={notify}
@@ -551,6 +569,26 @@ export default function App() {
             open={cloudOpen}
             onClose={() => setCloudOpen(false)}
             onNotify={notify}
+          />
+          <SubscriptionsSheet
+            open={subsOpen}
+            onClose={() => setSubsOpen(false)}
+            onSaved={(msg) => notify(msg)}
+          />
+          <NotificationInboxSheet
+            open={notifOpen}
+            onClose={() => setNotifOpen(false)}
+            onNotify={notify}
+            onImport={(item) => {
+              setNotifOpen(false);
+              openAddSheet(item.direction === "income" ? "income" : "expense", {
+                name: item.name || "",
+                amount: item.amount || 0,
+                category: item.direction === "income" ? "pemasukan" : undefined,
+                account: item.account || "",
+                note: `Dari notifikasi ${item.sourceLabel || ""}`.trim(),
+              });
+            }}
           />
           <WalletCardSheet
             open={walletOpen}

@@ -83,12 +83,12 @@ function normalizeBudgets(raw) {
  * perencanaan budget. Baris tanpa nama dan tanpa nominal dibuang;
  * kategori tak dikenal jatuh ke "tagihan".
  */
-export function normalizeFixedExpenses(raw) {
+function normalizeRecurringList(raw, prefix, max = 30) {
   if (!Array.isArray(raw)) return [];
   const allowedCategories = new Set([...budgetCategoryKeys, "lainnya"]);
   const rows = [];
   raw.forEach((item, index) => {
-    if (rows.length >= 20) return;
+    if (rows.length >= max) return;
     if (!item || typeof item !== "object") return;
     const name = String(item.name ?? "").trim().slice(0, 40);
     const amount = Math.max(Math.round(Number(item.amount) || 0), 0);
@@ -98,10 +98,19 @@ export function normalizeFixedExpenses(raw) {
     const dueDay = dueRaw >= 1 && dueRaw <= 28 ? dueRaw : null;
     const id =
       String(item.id ?? "").trim().slice(0, 64) ||
-      `fx-${index + 1}-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 24)}`;
-    rows.push({ id, name, amount, category, dueDay });
+      `${prefix}-${index + 1}-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 24)}`;
+    const active = item.active !== false;
+    rows.push({ id, name, amount, category, dueDay, active });
   });
   return rows;
+}
+
+export function normalizeFixedExpenses(raw) {
+  return normalizeRecurringList(raw, "fx", 20).map(({ active, ...rest }) => rest);
+}
+
+export function normalizeSubscriptions(raw) {
+  return normalizeRecurringList(raw, "sub", 30);
 }
 
 function normalizeSettings(raw) {
@@ -138,6 +147,7 @@ function normalizeSettings(raw) {
       lastSyncAt: cloud.lastSyncAt ? String(cloud.lastSyncAt) : null,
     },
     fixedExpenses: normalizeFixedExpenses(source.fixedExpenses),
+    subscriptions: normalizeSubscriptions(source.subscriptions),
     paydayDay: Math.min(28, Math.max(1, Math.round(Number(source.paydayDay) || 1))),
     storeShortcuts: normalizeStoreShortcuts(source.storeShortcuts),
   };

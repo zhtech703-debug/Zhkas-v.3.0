@@ -1,0 +1,11 @@
+{
+  "name": "notification-capture",
+  "version": "0.1.0",
+  "description": "Local Capacitor plugin for finance notification capture (opt-in)",
+  "main": "index.js",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}

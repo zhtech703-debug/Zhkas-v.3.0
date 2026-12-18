@@ -286,6 +286,74 @@ test("physical store receipt uses Kredit amount, printed date, and item name", (
   assert.match(parsed.name, /BATERAI RAKKIPANDA/);
 });
 
+// Teks persis dari ML Kit di HP (baris terpisah, bukan digabung seperti test
+// di atas). Baris "1,00 PCS *" bukan nama toko; nama harus jatuh ke baris
+// produk, bukan ke satuan/jumlah.
+test("split-line store receipts skip quantity lines when naming the merchant", () => {
+  const text = [
+    "No. : 1507507/KSR/UTM/0926",
+    "Kasir: LIDYA",
+    "Pel. : SHOPEE ( RAKKIPANDA )",
+    "Sales: ONLINE",
+    "1,00 PCS *",
+    "BRPBM4Y - BATERAI RAKKIPANDA BM4Y POCOPH",
+    "BARIS=1",
+    "Kredit",
+    "Kenbali",
+    "240.000,00-",
+    "QTY=1,00",
+    "260909KP8G90CY",
+    "10-09-2026",
+    "12:22:28",
+    "240.000,00",
+    "1240.000,00",
+    "240.000,00",
+    "0,00",
+    "Barang yang telah dibeli tidak dapat",
+    "dikenbalikan kecuali ada perjanjian",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.amount, 240000);
+  assert.match(parsed.name, /BATERAI RAKKIPANDA/);
+  assert.equal(parsed.transactionDate, "2026-09-10");
+  assert.equal(parsed.transactionTime, "12:22");
+  assert.equal(parsed.paymentMethod, "Kredit");
+});
+
+// Teks nyata ML Kit dari foto struk (beberapa baris nominal terbaca beda
+// satu digit, mis. 240.003 di salah satu baris) dan nama item diawali kode.
+test("repeat OCR totals with a misread digit pick the repeated amount and strip item code", () => {
+  const text = [
+    "No. : 1507507/KSR/UTH/0926",
+    "Kasir: LIDYA",
+    "Pel. : SHOPEE ( RAKKIPANDA )",
+    "Sales: ONLINE",
+    "BRPBi4Y - BATERAI RAKKIPANDA BH4Y FOCOPH.",
+    "1,00 PCS *",
+    "BARIS=1:",
+    "Kredit",
+    "Kembali",
+    "240.000,00=",
+    "QTY=1,00",
+    "260909K9869QCY",
+    "10-09-2026",
+    "12:22:2B",
+    "240.000,00",
+    "240.000, 00",
+    "240.003, 00",
+    "0,00",
+    "Barang yang telah dibeli tidak dapat",
+    "dikembalikan kecuali ada perjanjian",
+  ].join("\n");
+
+  const parsed = parseReceiptText(text);
+  assert.equal(parsed.amount, 240000);
+  assert.equal(parsed.name, "BATERAI RAKKIPANDA BH4Y FOCOPH.");
+  assert.equal(parsed.transactionDate, "2026-09-10");
+  assert.equal(parsed.paymentMethod, "Kredit");
+});
+
 test("minimarket receipts name the merchant, not the buyer or cashier", () => {
   const text = [
     "INDOMARET",

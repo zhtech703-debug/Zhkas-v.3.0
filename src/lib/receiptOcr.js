@@ -947,8 +947,24 @@ function parseAmount(text) {
     candidates.push({ n, score });
   }
   if (!candidates.length) return 0;
-  candidates.sort((a, b) => b.score - a.score || b.n - a.n);
-  return candidates[0].n;
+  const topScore = Math.max(...candidates.map((c) => c.score));
+  const top = candidates.filter((c) => c.score === topScore);
+  // OCR sering salah membaca satu digit pada angka yang tercetak berulang
+  // (mis. total 240.000 terbaca 240.003 di salah satu baris). Bila beberapa
+  // kandidat skor-tertinggi hampir sama, pilih nilai yang paling sering
+  // muncul — nominal asli biasanya tercetak di total dan baris pembayaran.
+  const groups = [];
+  for (const c of top) {
+    const tolerance = Math.max(1, Math.round(c.n * 0.002));
+    const group = groups.find((g) => Math.abs(g.value - c.n) <= tolerance);
+    if (group) {
+      group.count += 1;
+    } else {
+      groups.push({ value: c.n, count: 1 });
+    }
+  }
+  groups.sort((a, b) => b.count - a.count || b.value - a.value);
+  return groups[0].value;
 }
 
 function parseMerchant(text) {
@@ -1014,7 +1030,12 @@ function parseMerchant(text) {
     if (/\bby\s+(bsi|bca|bri|bni|mandiri|blu|jago)\b/i.test(line)) continue;
     if (/^\d+[\/\-\.\s\d:]*$/.test(line)) continue;
     if (/^(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)\b/i.test(line)) continue;
-    if (/^(pel\.|pelanggan|sales|member|customer|total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima|produk|product|volume|harga|nozzle|petugas|liter|ongkir|pengiriman|metode|ringkasan)/i.test(line)) continue;
+    if (/^(pel\.|pelanggan|sales|member|customer|total|jumlah|subtotal|tax|ppn|diskon|disc|change|kembali|kenbali|kembalian|nominal|saldo|no\.?\s*ref|referensi|berita|catatan|rekening|bank|nama\s*penerima|penerima|produk|product|volume|harga|nozzle|petugas|liter|ongkir|pengiriman|metode|ringkasan)/i.test(line)) continue;
+    // Baris jumlah/satuan ("1,00 PCS *", "2 PCS", "3 x 5.000") bukan nama
+    // toko. Di struk yang terpotong, baris ini bisa muncul sebelum nama
+    // produk sehingga dulu terpilih sebagai merchant ("1 00 PCS").
+    if (/^[\d.,\s]+\s*(?:pcs|pc|fcs|unit|buah|item|pack|pck|bks|bungkus|dus|box|btl|botol|sachet|kg|gr|g|ml|l|ltr|liter)\b/i.test(line)) continue;
+    if (/^[\d.,\s]+\s*[xX*]\s*[\d.,]+/.test(line)) continue;
     const letters = (line.match(/\p{L}/gu) || []).length;
     if (letters < 3) continue;
     // Fragmen sampah hasil crop (sisa latar di tepi kertas) sering lolos
@@ -1026,6 +1047,12 @@ function parseMerchant(text) {
     const alphaWords = line.split(/\s+/).filter((w) => /\p{L}/u.test(w));
     const longWords = alphaWords.filter((w) => (w.match(/\p{L}/gu) || []).length >= 3).length;
     if (longWords < Math.ceil(alphaWords.length / 2)) continue;
+    // Baris item berkode (mis. "BRPBM4Y - BATERAI RAKKIPANDA ..."): kode
+    // item di depan bukan bagian nama barang/toko.
+    const codePrefixed = line.match(/^(\S{4,})\s+[-–]\s+(.+)$/);
+    if (codePrefixed && /\d/.test(codePrefixed[1]) && /[A-Za-z]/.test(codePrefixed[1])) {
+      return codePrefixed[2].trim();
+    }
     return line;
   }
   return '';
@@ -1284,7 +1311,7 @@ export function parseReceiptText(text) {
   }
 
   const cleanName = String(name || "")
-    .replace(/^[A-Z0-9]{4,}(?:[- ][A-Z0-9]{2,})*[- ]+(?=[A-Za-z]{2,})/, "")
+    .replace(/^(?=[A-Za-z0-9 ]*\d)[A-Za-z0-9]{2,}(?:\s+[A-Za-z0-9]{2,}){0,2}\s*[-–]\s*(?=[A-Za-z]{2,})/, "")
     .replace(/\s+/g, " ")
     .trim() || name;
   return {

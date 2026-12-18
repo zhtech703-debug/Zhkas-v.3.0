@@ -31,12 +31,18 @@ export default function Budgets({ onOpenCategory, onOpenBudget, onNotify, onCata
   } = useFinance();
   const now = new Date();
   const reminders = useMemo(
-    () =>
-      fixedDueInfo(settings.fixedExpenses || [], transactions, now, settings.paydayDay || 1).filter(
-        (item) => item.status === "overdue" || item.status === "due-soon",
-      ),
+    () => {
+      const fixed = fixedDueInfo(settings.fixedExpenses || [], transactions, now, settings.paydayDay || 1);
+      const subs = fixedDueInfo(
+        (settings.subscriptions || []).filter((s) => s?.active !== false),
+        transactions,
+        now,
+        settings.paydayDay || 1,
+      ).map((item) => ({ ...item, isSubscription: true }));
+      return [...fixed, ...subs].filter((item) => item.status === "overdue" || item.status === "due-soon");
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [settings.fixedExpenses, settings.paydayDay, transactions],
+    [settings.fixedExpenses, settings.subscriptions, settings.paydayDay, transactions],
   );
   const daysInMonth = new Date(
     now.getFullYear(),
@@ -152,7 +158,7 @@ export default function Budgets({ onOpenCategory, onOpenBudget, onNotify, onCata
             <div className="flex items-center gap-2">
               <Bell size={14} strokeWidth={2} className="text-[#FFCE8F]" />
               <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#FFCE8F]">
-                Pengeluaran tetap
+                Pengeluaran tetap & langganan
               </p>
             </div>
             <div className="mt-2.5 space-y-2">

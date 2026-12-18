@@ -17,6 +17,11 @@ let receiptPicker = null;
 let receiptPickerLoading = null;
 let stageHandler = null;
 let stageListenerReady = false;
+// Pembersih timeout untuk panggilan yang SEDANG berjalan. Listener stage
+// hanya didaftarkan sekali, jadi ia tidak boleh menutup variabel `timer`
+// milik panggilan pertama (itu membuat timeout 20 dtk tetap menembak pada
+// panggilan berikutnya meski galeri sudah terbuka, dan hasil foto dibuang).
+let clearActiveTimeout = null;
 
 // Timeout hanya untuk fase sebelum pemilih terbuka. Begitu galeri/kamera
 // terbuka (stage gallery_opened/camera_opened) timeout dimatikan agar user
@@ -80,6 +85,8 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
       rejectTimeout?.(error);
     }, ms);
   };
+  const cancelTimeout = () => clearTimeout(timer);
+  clearActiveTimeout = cancelTimeout;
   const timeout = new Promise((_, reject) => {
     rejectTimeout = reject;
     armTimeout(PICK_TIMEOUT_MS);
@@ -119,7 +126,7 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
             stage === "result" ||
             stage === "processing"
           ) {
-            clearTimeout(timer);
+            clearActiveTimeout?.();
           }
         });
         if (pending && typeof pending.catch === "function") pending.catch(() => {});
@@ -140,6 +147,7 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
     return await Promise.race([run, timeout]);
   } finally {
     clearTimeout(timer);
+    if (clearActiveTimeout === cancelTimeout) clearActiveTimeout = null;
     stageHandler = null;
   }
 }

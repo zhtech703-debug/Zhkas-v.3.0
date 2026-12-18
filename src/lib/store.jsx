@@ -23,6 +23,7 @@ import {
   normalizeAccount,
   normalizeBackup,
   normalizeFixedExpenses,
+  normalizeSubscriptions,
 } from "./backup.js";
 import { getBudgetPeriod } from "./budgetPlan.js";
 import { normalizeStoreShortcuts } from "./quickEntry.js";
@@ -71,6 +72,7 @@ const cleanSettings = {
     lastSyncAt: null,
   },
   fixedExpenses: [],
+  subscriptions: [],
   paydayDay: 1,
   storeShortcuts: [],
 };
@@ -207,6 +209,7 @@ function normalizeSettings(raw) {
         : null,
     },
     fixedExpenses: normalizeFixedExpenses(source.fixedExpenses),
+    subscriptions: normalizeSubscriptions(source.subscriptions),
     paydayDay: Math.min(28, Math.max(1, Math.round(Number(source.paydayDay) || 1))),
     storeShortcuts: normalizeStoreShortcuts(source.storeShortcuts),
   };

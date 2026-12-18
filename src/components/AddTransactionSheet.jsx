@@ -9,7 +9,9 @@ import {
   HandCoins,
   Landmark,
   Loader2,
+  Mic,
   ShieldCheck,
+  Square,
   StickyNote,
   Tag,
   X,
@@ -101,6 +103,8 @@ export default function AddTransactionSheet({
   const [scanReview, setScanReview] = useState(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickText, setQuickText] = useState("");
+  const [voiceListening, setVoiceListening] = useState(false);
+  const recognitionRef = useRef(null);
   const [shortcutDraft, setShortcutDraft] = useState({ shortcut: "", name: "", category: "lainnya" });
   const [debtRoute, setDebtRoute] = useState(null);
   const fileRef = useRef(null);
@@ -180,6 +184,14 @@ export default function AddTransactionSheet({
   }
 
   useEffect(() => {
+    if (!open || !quickOpen) {
+      try { recognitionRef.current?.stop?.(); } catch {}
+      recognitionRef.current = null;
+      setVoiceListening(false);
+    }
+  }, [open, quickOpen]);
+
+  useEffect(() => {
     if (!open || editingTransaction) return;
     setType(initialType);
     setAmountDigits("");
@@ -202,6 +214,9 @@ export default function AddTransactionSheet({
         setAmountDigits(String(Math.round(Number(initialPrefill.amount) || 0)));
       }
       if (initialPrefill.category) setCategory(initialPrefill.category);
+      if (initialPrefill.account) setAccount(initialPrefill.account);
+      if (initialPrefill.note) setNote(initialPrefill.note);
+      if (initialPrefill.date) setDateValue(toDateInputValue(initialPrefill.date));
     }
   }, [open, initialType, accounts, editingTransaction]);
 
@@ -248,9 +263,11 @@ export default function AddTransactionSheet({
     setScanReview(null);
     try {
       const { recognizeReceipt } = await import("../lib/receiptOcr");
-      const { parsed } = await recognizeReceipt(source, (msg) =>
+      console.info("[scan] mulai", typeof source === "string" ? `dataUrl ${source.length}` : "file");
+      const { parsed, ocrSource, text } = await recognizeReceipt(source, (msg) =>
         setScanStatus(`Membaca foto struk... ${msg}`),
       );
+      console.info("[scan] selesai", ocrSource || "tesseract", `teks ${text?.length || 0}`, `nominal ${parsed?.amount || 0}`, `nama ${parsed?.name || "-"}`);
       let filled = 0;
       let futureDate = false;
       const merchantName = parsed.merchantName || parsed.name;
@@ -335,9 +352,9 @@ export default function AddTransactionSheet({
         );
       }
     } catch (err) {
-      console.warn("OCR gagal", err);
-      setScanStatus("");
       const msg = String(err?.message || '').trim();
+      console.warn("OCR gagal", msg || err);
+      setScanStatus("");
       const hint = /network|fetch|download|load|failed to fetch/i.test(msg)
         ? 'Pastikan internet aktif untuk unduh engine OCR pertama kali.'
         : 'Coba foto lebih jelas/terang, atau isi manual.';
@@ -483,6 +500,82 @@ export default function AddTransactionSheet({
     setScanReview(null);
     onSaved?.(last || { amount: sumReviewItems(scanReview.rows), name: scanReview.merchantName || "Struk" });
     onClose();
+  }
+
+  function stopVoice() {
+    try {
+      recognitionRef.current?.stop?.();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+    setVoiceListening(false);
+  }
+
+  async function toggleVoice() {
+    if (voiceListening) {
+      stopVoice();
+      return;
+    }
+    const SpeechRecognition =
+      (typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition)) || null;
+    if (!SpeechRecognition) {
+      setError("Input suara tidak didukung di perangkat ini. Coba ketik manual di Catat cepat.");
+      return;
+    }
+    // Minta izin mikrofon dulu agar WebView memunculkan prompt permission.
+    try {
+      if (navigator?.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (permErr) {
+      setError("Izin mikrofon ditolak/tidak tersedia. Izinkan mikrofon lalu coba lagi.");
+      return;
+    }
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = "id-ID";
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      const baseText = String(quickText || "").trim();
+      recognition.onresult = (event) => {
+        let finalText = "";
+        let interimText = "";
+        for (let i = 0; i < event.results.length; i += 1) {
+          const part = event.results[i][0]?.transcript || "";
+          if (event.results[i].isFinal) finalText += part;
+          else interimText += part;
+        }
+        const transcript = String(finalText || interimText).trim();
+        if (!transcript) return;
+        setQuickText(baseText ? `${baseText}\n${transcript}` : transcript);
+      };
+      recognition.onerror = (event) => {
+        const code = String(event?.error || "");
+        stopVoice();
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setError("Izin/layanan suara ditolak. Izinkan mikrofon & layanan Google Speech di HP.");
+        } else if (code === "no-speech") {
+          setError("Suara tidak terdengar. Coba bicara lebih dekat lalu ulangi.");
+        } else if (code === "network") {
+          setError("Input suara butuh koneksi internet (layanan Google Speech). Coba lagi saat online.");
+        } else {
+          setError(`Input suara gagal (${code || "unknown"}). Coba lagi atau ketik manual.`);
+        }
+      };
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setVoiceListening(false);
+      };
+      recognitionRef.current = recognition;
+      setVoiceListening(true);
+      setError("");
+      recognition.start();
+    } catch (e) {
+      stopVoice();
+      setError(`Gagal memulai input suara. ${String(e?.message || e || "")}`.trim());
+    }
   }
 
   function handleQuickParse() {
@@ -763,7 +856,19 @@ export default function AddTransactionSheet({
                     aria-label="Catatan cepat beberapa baris"
                     className="mt-2 w-full resize-none rounded-[13px] border border-white/[0.08] bg-[#0B1520] px-3 py-2.5 text-[12px] leading-relaxed text-white outline-none placeholder:text-slate-600 focus:border-sky-200/30"
                   />
-                  <div className="mt-2 flex gap-2">
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={toggleVoice}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-[10px] font-semibold transition active:scale-[0.97] ${
+                        voiceListening
+                          ? "border-rose-200/30 bg-rose-400/15 text-rose-100"
+                          : "border-white/[0.1] bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]"
+                      }`}
+                    >
+                      {voiceListening ? <Square size={12} /> : <Mic size={12} />}
+                      {voiceListening ? "Stop suara" : "Input suara"}
+                    </button>
                     <button
                       type="button"
                       onClick={handleQuickParse}

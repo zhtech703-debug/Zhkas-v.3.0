@@ -73,3 +73,15 @@ test("the JS side calls the local ReceiptPicker plugin with a timeout and stage 
   assert.match(src, /PICK_TIMEOUT_MS/);
   assert.doesNotMatch(src, /@capacitor\/camera/);
 });
+
+test("the watchdog is cancelled by stage events for every pick, not just the first", () => {
+  const src = readFileSync("src/lib/photoInput.js", "utf8");
+  // Listener pickStage hanya didaftarkan sekali. Jika listener menutup variabel
+  // `timer` milik panggilan pertama, panggilan kedua tidak pernah mematikan
+  // timeout-nya: 20 dtk kemudian fallback <input type=file> dipicu padahal
+  // galeri masih terbuka, dan hasil foto dari native dibuang (scan kosong).
+  assert.match(src, /let clearActiveTimeout = null;/);
+  assert.match(src, /clearActiveTimeout = cancelTimeout;/);
+  assert.match(src, /clearActiveTimeout\?\.\(\);/);
+  assert.doesNotMatch(src, /clearTimeout\(timer\);\s*\n\s*\}\s*\n\s*\}\);/);
+});

@@ -863,6 +863,30 @@ export const cardThemes = {
     glow: "rgba(226, 232, 240, 0.20)",
     accent: "#E2E8F0",
   },
+  rose: {
+    label: "Rose Gold",
+    background: "linear-gradient(135deg,#7A2E4A 0%,#4A1630 46%,#1A0813 100%)",
+    glow: "rgba(251, 207, 232, 0.26)",
+    accent: "#FBCFE8",
+  },
+  graphite: {
+    label: "Graphite Pro",
+    background: "linear-gradient(135deg,#3A3A3C 0%,#1C1C1E 48%,#0A0A0A 100%)",
+    glow: "rgba(212, 212, 216, 0.18)",
+    accent: "#E4E4E7",
+  },
+  teal: {
+    label: "Teal Premium",
+    background: "linear-gradient(135deg,#0F766E 0%,#134E4A 46%,#042F2E 100%)",
+    glow: "rgba(94, 234, 212, 0.28)",
+    accent: "#99F6E4",
+  },
+  gold: {
+    label: "Gold Luxe",
+    background: "linear-gradient(135deg,#6B4F1D 0%,#3D2A0A 46%,#1A1105 100%)",
+    glow: "rgba(253, 224, 71, 0.24)",
+    accent: "#FDE68A",
+  },
 };
 
 /** Pilihan kartu sumber dana yang menyerupai kartu bank nyata. */

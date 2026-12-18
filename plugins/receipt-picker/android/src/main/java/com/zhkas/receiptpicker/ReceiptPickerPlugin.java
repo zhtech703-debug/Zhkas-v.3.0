@@ -304,37 +304,102 @@ public class ReceiptPickerPlugin extends Plugin {
     }
 
     private JSObject readAsPayload(Uri uri) throws IOException {
-        DecodedImage decoded = decodeDownsampled(uri, maxDimension);
-        Log.d(TAG, "decoded " + decoded.bitmap.getWidth() + "x" + decoded.bitmap.getHeight()
-            + " mime=" + decoded.mimeType + " exifApplied=" + decoded.exifApplied);
-        // ImageDecoder sudah menerapkan rotasi EXIF; jangan putar dua kali.
-        Bitmap bitmap = decoded.exifApplied ? decoded.bitmap : rotateByExif(decoded.bitmap, uri);
+        // Salin content:// ke file lokal dulu agar decode stabil (menghindari
+        // "Input was incomplete" pada URI cloud/picker yang stream-nya sementara).
+        Uri decodeUri = uri;
+        File tempCopy = null;
+        if (uri != null && "content".equalsIgnoreCase(uri.getScheme())) {
+            tempCopy = copyToTempFile(uri);
+            if (tempCopy != null) decodeUri = Uri.fromFile(tempCopy);
+        }
+        try {
+            DecodedImage decoded;
+            try {
+                decoded = decodeDownsampled(decodeUri, maxDimension);
+            } catch (IOException firstError) {
+                // Sebagian HEIC Samsung (kotak meta setelah mdat) ditolak
+                // BitmapFactory/ImageDecoder AOSP, tetapi tetap bisa
+                // di-decode oleh MediaProvider. Coba thumbnail sistem dulu.
+                Bitmap fallback = decodeThumbnail(uri);
+                if (fallback == null) throw firstError;
+                decoded = new DecodedImage(fallback, "image/*", true);
+                Log.d(TAG, "decode fallback thumbnail berhasil");
+            }
+            Log.d(TAG, "decoded " + decoded.bitmap.getWidth() + "x" + decoded.bitmap.getHeight()
+                + " mime=" + decoded.mimeType + " exifApplied=" + decoded.exifApplied);
+            // ImageDecoder sudah menerapkan rotasi EXIF; jangan putar dua kali.
+            Bitmap bitmap = decoded.exifApplied ? decoded.bitmap : rotateByExif(decoded.bitmap, decodeUri);
 
-        int width = bitmap.getWidth();
-        int height = bitmap.getHeight();
-        float scale = Math.min(1f, ((float) maxDimension) / Math.max(width, height));
-        if (scale < 1f) {
-            int targetWidth = Math.max(1, Math.round(width * scale));
-            int targetHeight = Math.max(1, Math.round(height * scale));
-            Bitmap resized = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true);
-            if (resized != bitmap) {
-                bitmap.recycle();
-                bitmap = resized;
+            int width = bitmap.getWidth();
+            int height = bitmap.getHeight();
+            float scale = Math.min(1f, ((float) maxDimension) / Math.max(width, height));
+            if (scale < 1f) {
+                int targetWidth = Math.max(1, Math.round(width * scale));
+                int targetHeight = Math.max(1, Math.round(height * scale));
+                Bitmap resized = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true);
+                if (resized != bitmap) {
+                    bitmap.recycle();
+                    bitmap = resized;
+                }
+            }
+
+            byte[] jpeg = compressJpeg(bitmap, quality);
+            int outWidth = bitmap.getWidth();
+            int outHeight = bitmap.getHeight();
+            bitmap.recycle();
+
+            JSObject payload = new JSObject();
+            payload.put("dataUrl", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            payload.put("mimeType", "image/jpeg");
+            payload.put("width", outWidth);
+            payload.put("height", outHeight);
+            payload.put("size", jpeg.length);
+            return payload;
+        } finally {
+            if (tempCopy != null && tempCopy.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempCopy.delete();
             }
         }
+    }
 
-        byte[] jpeg = compressJpeg(bitmap, quality);
-        int outWidth = bitmap.getWidth();
-        int outHeight = bitmap.getHeight();
-        bitmap.recycle();
-
-        JSObject payload = new JSObject();
-        payload.put("dataUrl", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP));
-        payload.put("mimeType", "image/jpeg");
-        payload.put("width", outWidth);
-        payload.put("height", outHeight);
-        payload.put("size", jpeg.length);
-        return payload;
+    private File copyToTempFile(Uri uri) {
+        InputStream input = null;
+        java.io.FileOutputStream output = null;
+        try {
+            File dir = getContext().getCacheDir();
+            File out = File.createTempFile("zhkas-pick-", ".img", dir);
+            input = getContext().getContentResolver().openInputStream(uri);
+            if (input == null) {
+                out.delete();
+                return null;
+            }
+            output = new java.io.FileOutputStream(out);
+            byte[] buf = new byte[8192];
+            int n;
+            long total = 0;
+            while ((n = input.read(buf)) >= 0) {
+                output.write(buf, 0, n);
+                total += n;
+                // Jangan pernah men-decode salinan yang terpotong: file
+                // parsial memicu "Input was incomplete". Pakai URI asli
+                // sebagai fallback bila file terlalu besar.
+                if (total > 64L * 1024L * 1024L) {
+                    out.delete();
+                    return null;
+                }
+            }
+            output.flush();
+            if (total <= 0) { out.delete(); return null; }
+            Log.d(TAG, "temp copy " + total + " bytes");
+            return out;
+        } catch (Throwable ex) {
+            Log.w(TAG, "copyToTempFile gagal", ex);
+            return null;
+        } finally {
+            try { if (input != null) input.close(); } catch (Throwable ignored) {}
+            try { if (output != null) output.close(); } catch (Throwable ignored) {}
+        }
     }
 
     private DecodedImage decodeDownsampled(Uri uri, int maxDim) throws IOException {
@@ -384,6 +449,47 @@ public class ReceiptPickerPlugin extends Plugin {
 
         String mime = bounds.outMimeType == null ? "image/*" : bounds.outMimeType;
         return new DecodedImage(bitmap, mime, false);
+    }
+
+    /**
+     * Fallback untuk gambar galeri yang ditolak decoder AOSP (mis. HEIC
+     * Samsung dengan kotak meta setelah mdat). MediaProvider punya decoder
+     * sendiri yang mengikuti dukungan galeri perangkat.
+     */
+    private Bitmap decodeThumbnail(Uri uri) {
+        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) return null;
+        ContentResolver resolver = getContext().getContentResolver();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Bitmap thumb = resolver.loadThumbnail(uri, new Size(maxDimension, maxDimension), null);
+                if (thumb != null && thumb.getWidth() > 0 && thumb.getHeight() > 0) {
+                    if (thumb.getConfig() == Bitmap.Config.HARDWARE) {
+                        Bitmap copy = thumb.copy(Bitmap.Config.ARGB_8888, false);
+                        thumb.recycle();
+                        if (copy != null) return copy;
+                    } else {
+                        return thumb;
+                    }
+                }
+            } catch (Throwable ex) {
+                Log.w(TAG, "loadThumbnail gagal", ex);
+            }
+        }
+        try {
+            android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(getContext(), uri);
+                Bitmap frame = retriever.getFrameAtTime(-1);
+                if (frame != null && frame.getWidth() > 0 && frame.getHeight() > 0) {
+                    return frame;
+                }
+            } finally {
+                try { retriever.release(); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ex) {
+            Log.w(TAG, "MediaMetadataRetriever gagal", ex);
+        }
+        return null;
     }
 
     /**

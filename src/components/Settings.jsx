@@ -16,8 +16,10 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Bell,
   User,
   Wallet,
+  Repeat,
 } from "lucide-react";
 import { useFinance } from "../lib/store";
 import { accentPalettes } from "../data";
@@ -30,6 +32,8 @@ export default function Settings({
   onOpenData,
   onOpenExport,
   onOpenCloud,
+  onOpenSubs,
+  onOpenNotif,
   onOpenWallet,
   onNavigate,
   onNotify,
@@ -196,6 +200,12 @@ export default function Settings({
             description="Piutang & hutang, pelunasan."
             onClick={() => onNavigate("debts")}
           />
+          <MenuRow
+            icon={Repeat}
+            title="Langganan & tagihan rutin"
+            description="Kelola langganan (Netflix, listrik, dll) + pengingat jatuh tempo."
+            onClick={() => onOpenSubs?.()}
+          />
         </div>
       </section>
 
@@ -221,6 +231,12 @@ export default function Settings({
             title="Sinkronisasi Google Drive"
             description="Backup privat di Drive appDataFolder."
             onClick={onOpenCloud}
+          />
+          <MenuRow
+            icon={Bell}
+            title="Deteksi notifikasi transaksi"
+            description="Ambil kandidat transaksi dari notifikasi bank/e-wallet (review dulu)."
+            onClick={() => onOpenNotif?.()}
           />
           <MenuRow
             icon={Smartphone}
