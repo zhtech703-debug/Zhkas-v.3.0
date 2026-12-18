@@ -708,9 +708,47 @@ function imageToPgm(decoded, maxDim, rotate = 0) {
  * tesseract-core dan berakhir `Aborted(-1)`). Kalau browser sama sekali tidak
  * bisa membuka foto, byte asli masih dicoba ke tesseract sebagai upaya terakhir.
  */
+function dataUrlFromInput(input, fallbackSource) {
+  if (typeof fallbackSource === 'string' && fallbackSource.startsWith('data:')) return fallbackSource;
+  const mime = FORMAT_MIME[input.format] || 'image/jpeg';
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < input.bytes.length; i += chunk) {
+    binary += String.fromCharCode(...input.bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function scoreParsed(parsed) {
+  const amountScore = parsed?.amount > 0 ? 4 : 0;
+  const nameScore = parsed?.merchant && parsed.merchant !== 'Struk Belanja' ? 2 : 0;
+  const dateScore = parsed?.date ? 1 : 0;
+  const itemScore = Array.isArray(parsed?.items) && parsed.items.length > 0 ? 1 : 0;
+  return amountScore + nameScore + dateScore + itemScore;
+}
+
 export async function recognizeReceipt(source, onProgress) {
   onProgress?.('Menyiapkan gambar...');
   const input = await readImageInput(source);
+
+  // Prototype (branch feat/mlkit-ocr-prototype): coba ML Kit native dulu.
+  // Jika hasilnya cukup bagus (ada nominal), pakai itu; kalau tidak, fallback ke Tesseract.
+  try {
+    const { recognizeReceiptTextWithMlKit, normalizeMlKitText } = await import('./mlkitOcr.js');
+    const ml = await recognizeReceiptTextWithMlKit(dataUrlFromInput(input, source));
+    const mlText = normalizeMlKitText(ml);
+    if (ml.available && mlText) {
+      onProgress?.('Membaca teks struk (ML Kit)...');
+      const parsed = parseReceiptText(mlText);
+      if (scoreParsed(parsed) >= 4) {
+        return { text: mlText, parsed, ocrSource: 'mlkit' };
+      }
+      // simpan kandidat lemah, lanjutkan fallback Tesseract
+      var mlkitWeak = { text: mlText, parsed, ocrSource: 'mlkit' };
+    }
+  } catch (e) {
+    console.warn('ML Kit OCR dilewati, fallback ke Tesseract', e);
+  }
 
   let decoded = null;
   let decodeFailure = null;
@@ -863,7 +901,7 @@ function parseAmount(text) {
   // mutasi bank ("Nominal Transfer"), dan belanja online ("Total Harga",
   // "Total Belanja", "Total Pembayaran"). Skor dibuat bertingkat supaya
   // TOTAL selalu menang dari TUNAI (uang yang diserahkan) dan SUBTOTAL.
-  const totalRe = /(grand\s*total|total\s*(?:harga|belanja|pembayaran|tagihan|bayar|semua)|total|jumlah\s*(?:dibayar|bayar|tagihan|harga)?|bayar|amount|tagihan|nominal|tunai|cash|debit|kredit|subtotal|sub\s*total)\s*[:=]?\s*(rp\s*)?([0-9][0-9.,\s]{2,})/i;
+  const totalRe = /(grand\s*total|total\s*(?:harga|belanja|pembayaran|tagihan|bayar|semua)|total|jumlah\s*(?:dibayar|bayar|tagihan|harga)?|bayar|amount|tagihan|nominal|tunai|cash|debit|kredit|subtotal|sub\s*total)\s*[:=]?\s*(rp\s*)?([0-9][0-9., \t]{2,})/i;
   for (const line of lines) {
     const m = line.match(totalRe);
     if (m) {
@@ -881,11 +919,12 @@ function parseAmount(text) {
       candidates.push({ n, score });
     }
   }
-  const moneyRe = /(rp\s*)?([0-9]{1,3}(?:[.,\s][0-9]{3})+(?:[.,]\d{2})?|[0-9]{4,})/gi;
+  const moneyRe = /(rp\s*)?([0-9]{1,3}(?:[., \t][0-9]{3})+(?:[.,]\d{2})?|[0-9]{4,})/gi;
   let m;
   const allText = String(text || '');
   while ((m = moneyRe.exec(allText))) {
-    const n = normalizeNumber(m[2]);
+    const rawNum = m[2];
+    const n = normalizeNumber(rawNum);
     if (n < 500 || n > 1000000000) continue;
     let score = n > 100000 ? 8 : 2;
     // Uang kembali bukan total belanja; turunkan skornya.
@@ -893,6 +932,18 @@ function parseAmount(text) {
     const lineEnd = allText.indexOf('\n', m.index);
     const line = allText.slice(lineStart, lineEnd < 0 ? undefined : lineEnd);
     if (/kembali|change/i.test(line)) score -= 5;
+    // Nomor struk/ref/invoice (mis. "No. 1507507/KSR/..." / "Ref: 123456")
+    // bukan nominal uang. Tandanya: ada label No/Ref/Invoice/Order/ID, atau
+    // angka menempel pada garis miring/kode alfanumerik.
+    const hasMoneyShape = /[.,]/.test(rawNum) || /rp/i.test(m[1] || '');
+    const refLine = /\b(no\.?|ref|invoice|order|id|kode|struk|receipt|nota|bill|transaksi|trx)\b/i.test(line) && /[\/A-Z]/.test(line);
+    const numStart = m.index - lineStart + (m[0].length - rawNum.length);
+    const before = line[numStart - 1] || '';
+    const after = line[numStart + rawNum.length] || '';
+    const beforeIsRp = /[pP]/.test(before) && /[rR]/.test(line[numStart - 2] || '');
+    const gluedToCode = before === '/' || after === '/' || (/[A-Z]/i.test(after)) || (/[A-Z]/i.test(before) && !beforeIsRp);
+    // Angka polos yang nempel ke huruf/kode (mis. "260909K98G90CY") adalah nomor referensi, bukan uang.
+    if (!hasMoneyShape && (refLine || gluedToCode)) continue;
     candidates.push({ n, score });
   }
   if (!candidates.length) return 0;
@@ -907,7 +958,7 @@ function parseMerchant(text) {
   // toko/minimarket nama merchant itulah yang menjadi nama transaksi.
   // Yang di-skip hanya nama bank/platform (screenshot) supaya fallback
   // tidak berhenti di judul aplikasi.
-  const skip = /^(struk|receipt|nota|invoice|bon|kasir|cashier|no\.|telp|phone|alamat|jl\.|jalan|tanggal|date|waktu|time|npwp|www\.|http|terima kasih|thank|bukti|transfer|berhasil|sukses|bank|bsi|bca|bri|bni|mandiri|cimb|muamalat|permata|danamon|ocbc|btpn|spbu|pertamina|shell|vivo|bp|tokopedia|shopee|bukalapak|lazada|blibli)/i;
+  const skip = /^(struk|receipt|nota|invoice|bon|kasir|cashier|no\.|telp|phone|alamat|jl\.|jalan|tanggal|date|waktu|time|npwp|www\.|http|terima kasih|thank|bukti|transfer|berhasil|sukses|bank|bsi|bca|bri|bni|mandiri|cimb|muamalat|permata|danamon|ocbc|btpn|spbu|pertamina|shell|vivo|bp|tokopedia|shopee|bukalapak|lazada|blibli|baris|qty|pcs|total|subtotal|kembali|tunai|cash|debit|kredit)/i;
   const labelRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|ke|kepada|nama|merchant|toko|nama\s*toko)\s*[:\-]\s*(.+)$/i;
   const labelOnlyRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan|ke|kepada|merchant|toko|nama\s*toko)$/i;
   const labelStartRe = /^(nama\s*penerima|penerima|nama\s*tujuan|tujuan)\b/i;
@@ -1232,15 +1283,19 @@ export function parseReceiptText(text) {
     items = extractItems(lines);
   }
 
+  const cleanName = String(name || "")
+    .replace(/^[A-Z0-9]{4,}(?:[- ][A-Z0-9]{2,})*[- ]+(?=[A-Za-z]{2,})/, "")
+    .replace(/\s+/g, " ")
+    .trim() || name;
   return {
     amount,
     date,
-    name,
+    name: cleanName,
     note,
     receiptType,
     category: categoryInfo.label,
     categoryKey: categoryInfo.key,
-    merchantName: name,
+    merchantName: cleanName,
     transactionDate: isoDateLocal(date),
     transactionTime: parseTimeId(clean),
     subtotal,

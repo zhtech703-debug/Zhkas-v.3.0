@@ -115,6 +115,7 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
             stage === "received" ||
             stage === "gallery_opened" ||
             stage === "camera_opened" ||
+            stage === "scanner_opened" ||
             stage === "result" ||
             stage === "processing"
           ) {
@@ -127,11 +128,11 @@ export async function pickPhotoDataUrl(source = "gallery", onStage) {
       }
     }
 
-    const photo = await picker.pick({
-      source: source === "camera" ? "camera" : "gallery",
-      maxDimension: 2600,
-      quality: 88,
-    });
+    const method = source === "scan" ? "scanDocument" : "pick";
+    const args = method === "scanDocument"
+      ? { maxDimension: 2600, quality: 92 }
+      : { source: source === "camera" ? "camera" : "gallery", maxDimension: 2600, quality: 88 };
+    const photo = await picker[method](args);
     return photo?.dataUrl || null;
   })();
 
