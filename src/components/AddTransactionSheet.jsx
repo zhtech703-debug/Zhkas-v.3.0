@@ -389,6 +389,7 @@ export default function AddTransactionSheet({
         received: "Permintaan diterima, membuka pemilih...",
         gallery_opened: "Pemilih foto dibuka, pilih foto struk...",
         camera_opened: "Kamera dibuka, ambil foto struk...",
+        scanner_opened: "Scanner dibuka, arahkan kamera ke struk...",
         result: "Foto diterima, memproses...",
         processing: "Foto diterima, memproses...",
       };
@@ -717,6 +718,13 @@ export default function AddTransactionSheet({
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => handlePickSource("scan")}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/25 bg-emerald-300/[0.12] px-3 py-2 text-[9px] font-semibold text-emerald-100 transition hover:bg-emerald-300/[0.18] active:scale-[0.97]"
+                  >
+                    Scan struk (kamera scan)
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handlePickSource("gallery")}
                     className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/25 bg-sky-300/[0.1] px-3 py-2 text-[9px] font-semibold text-sky-100 transition hover:bg-sky-300/[0.16] active:scale-[0.97]"
                   >
@@ -727,7 +735,7 @@ export default function AddTransactionSheet({
                     onClick={() => handlePickSource("camera")}
                     className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-[9px] font-semibold text-slate-200 transition hover:bg-white/[0.08] active:scale-[0.97]"
                   >
-                    Ambil foto
+                    Ambil foto biasa
                   </button>
                   <button
                     type="button"

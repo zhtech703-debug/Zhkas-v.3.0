@@ -17,7 +17,15 @@ import android.util.Log;
 import android.util.Size;
 
 import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.FileProvider;
+
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanner;
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions;
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning;
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -56,6 +64,78 @@ public class ReceiptPickerPlugin extends Plugin {
     private File pendingCameraFile;
     private PluginCall pendingCall;
     private String pendingSource;
+    private ActivityResultLauncher<IntentSenderRequest> scannerLauncher;
+    private PluginCall pendingScanCall;
+
+    @Override
+    public void load() {
+        scannerLauncher = getActivity().registerForActivityResult(
+            new ActivityResultContracts.StartIntentSenderForResult(),
+            result -> {
+                PluginCall call = pendingScanCall;
+                pendingScanCall = null;
+                if (call == null) return;
+                notifyStage("result");
+                if (result == null || result.getResultCode() != Activity.RESULT_OK) {
+                    call.reject("Batal memindai", "CANCELLED");
+                    return;
+                }
+                try {
+                    GmsDocumentScanningResult scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.getData());
+                    if (scanResult == null || scanResult.getPages() == null || scanResult.getPages().isEmpty()) {
+                        call.reject("Hasil scan tidak ditemukan", "NO_IMAGE");
+                        return;
+                    }
+                    Uri uri = scanResult.getPages().get(0).getImageUri();
+                    if (uri == null) {
+                        call.reject("Hasil scan tidak bisa dibaca", "NO_IMAGE");
+                        return;
+                    }
+                    processUri(call, uri);
+                } catch (Throwable ex) {
+                    Log.e(TAG, "scan result failed", ex);
+                    call.reject("Hasil scan tidak bisa diproses: " + ex.getMessage(), "READ_FAILED");
+                }
+            }
+        );
+    }
+
+    @PluginMethod
+    public void scanDocument(final PluginCall call) {
+        Log.d(TAG, "scanDocument() entered");
+        notifyStage("received");
+        maxDimension = clamp(call.getInt("maxDimension", DEFAULT_MAX_DIMENSION), 800, 4000);
+        quality = clamp(call.getInt("quality", DEFAULT_QUALITY), 50, 95);
+        pendingScanCall = call;
+        getActivity().runOnUiThread(() -> {
+            try {
+                GmsDocumentScannerOptions options = new GmsDocumentScannerOptions.Builder()
+                    .setGalleryImportAllowed(false)
+                    .setPageLimit(1)
+                    .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                    .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                    .build();
+                GmsDocumentScanner scanner = GmsDocumentScanning.getClient(options);
+                scanner.getStartScanIntent(getActivity())
+                    .addOnSuccessListener(intentSender -> {
+                        try {
+                            scannerLauncher.launch(new IntentSenderRequest.Builder(intentSender).build());
+                            notifyStage("scanner_opened");
+                        } catch (Throwable ex) {
+                            pendingScanCall = null;
+                            call.reject("Gagal membuka scanner: " + ex.getMessage(), "LAUNCH_FAILED");
+                        }
+                    })
+                    .addOnFailureListener(ex -> {
+                        pendingScanCall = null;
+                        call.reject("Scanner dokumen tidak tersedia: " + ex.getMessage(), "SCANNER_UNAVAILABLE");
+                    });
+            } catch (Throwable ex) {
+                pendingScanCall = null;
+                call.reject("Gagal membuka scanner: " + ex.getMessage(), "LAUNCH_FAILED");
+            }
+        });
+    }
 
     @PluginMethod
     public void pick(final PluginCall call) {

@@ -1,1 +1,36 @@
-{"name":"zhkas","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite --host 0.0.0.0","build":"vite build","preview":"vite preview --host 0.0.0.0","test":"node --test"},"dependencies":{"@capacitor/android":"^8.6.3","@capacitor/app":"^8.1.2","@capacitor/cli":"^8.6.3","@capacitor/core":"^8.6.3","@capacitor/filesystem":"^8.1.5","@capacitor/share":"^8.0.3","@fontsource-variable/plus-jakarta-sans":"^5.3.0","fflate":"^0.8.3","jspdf":"^4.2.1","lucide-react":"^1.80.0","react":"^19.3.1","react-dom":"^19.3.1","google-drive-auth":"file:plugins/google-drive-auth","receipt-picker":"file:plugins/receipt-picker","tesseract.js":"^7.0.0"},"devDependencies":{"@tailwindcss/vite":"^4.3.5","@vitejs/plugin-react":"^6.3.0","tailwindcss":"^4.3.5","vite":"^8.3.8"}}
+{
+    "name":  "zhkas",
+    "private":  true,
+    "version":  "0.1.0",
+    "type":  "module",
+    "scripts":  {
+                    "dev":  "vite --host 0.0.0.0",
+                    "build":  "vite build",
+                    "preview":  "vite preview --host 0.0.0.0",
+                    "test":  "node --test"
+                },
+    "dependencies":  {
+                         "@capacitor/android":  "^8.6.3",
+                         "@capacitor/app":  "^8.1.2",
+                         "@capacitor/cli":  "^8.6.3",
+                         "@capacitor/core":  "^8.6.3",
+                         "@capacitor/filesystem":  "^8.1.5",
+                         "@capacitor/share":  "^8.0.3",
+                         "@fontsource-variable/plus-jakarta-sans":  "^5.3.0",
+                         "fflate":  "^0.8.3",
+                         "jspdf":  "^4.2.1",
+                         "lucide-react":  "^1.80.0",
+                         "react":  "^19.3.1",
+                         "react-dom":  "^19.3.1",
+                         "google-drive-auth":  "file:plugins/google-drive-auth",
+                         "receipt-picker":  "file:plugins/receipt-picker",
+                         "tesseract.js":  "^7.0.0",
+                         "mlkit-ocr":  "file:plugins/mlkit-ocr"
+                     },
+    "devDependencies":  {
+                            "@tailwindcss/vite":  "^4.3.5",
+                            "@vitejs/plugin-react":  "^6.3.0",
+                            "tailwindcss":  "^4.3.5",
+                            "vite":  "^8.3.8"
+                        }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "mlkit-ocr",
+  "version": "0.1.0",
+  "description": "Prototype Capacitor plugin: on-device ML Kit text recognition for ZhKas receipt scanning. Returns recognized text so the existing JS receipt parser can consume it. Not wired into the final app until reviewed/tested.",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}
