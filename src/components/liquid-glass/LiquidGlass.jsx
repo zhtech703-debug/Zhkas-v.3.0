@@ -10,6 +10,10 @@ export function LiquidGlassSurface({
   saturation,
   radius = 28,
   specularIntensity,
+  dispersion = 0.45,
+  shine,
+  elasticity = 1.2,
+  tintOpacity,
   interactive = false,
   className = "",
   style,
@@ -58,7 +62,7 @@ export function LiquidGlassSurface({
 
   const resolvedBlur = blur ?? (variant === "clear" ? 7 : 14);
   const resolvedSaturation = saturation ?? (variant === "clear" ? 195 : 185);
-  const resolvedSpecular = specularIntensity ?? 0.72;
+  const resolvedSpecular = specularIntensity ?? shine ?? 0.72;
 
   const fallbackFilter = `blur(${resolvedBlur}px) saturate(${resolvedSaturation}%) contrast(106%)`;
   const supportsSvgBackdrop =
@@ -117,6 +121,11 @@ export function LiquidGlassSurface({
           "--lg-blur": `${resolvedBlur}px`,
           "--lg-saturate": `${resolvedSaturation}%`,
           "--lg-specular-alpha": resolvedSpecular,
+          "--lg-dispersion": dispersion,
+          "--lg-elasticity": elasticity,
+          ...(tintOpacity !== undefined
+            ? { "--lg-tint-bg": `rgba(255, 255, 255, ${tintOpacity})` }
+            : {}),
           "--lg-pointer-x": `${pointer.x}%`,
           "--lg-pointer-y": `${pointer.y}%`,
           backdropFilter: filterValue,

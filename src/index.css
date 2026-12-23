@@ -1012,3 +1012,314 @@ input::placeholder {
   100% { transform: scale(1); opacity: 1; }
 }
 .lens-pop { animation: lens-pop 220ms cubic-bezier(0.22,1,0.36,1) both; }
+
+/* ============================================================
+   RAJO GLASS NAV (web/Capacitor) - clear iOS 26 lens + tactile
+   micro-animations. Neumorphic depth dipertajam di .main-nav.
+   ============================================================ */
+.main-nav {
+  --lg-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.62),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 9px 18px -12px rgba(255, 255, 255, 0.26),
+    inset 0 -12px 22px -14px rgba(0, 0, 0, 0.9),
+    0 26px 50px -24px rgba(0, 0, 0, 0.85),
+    0 3px 8px -3px rgba(0, 0, 0, 0.4);
+}
+[data-theme="light"] .main-nav {
+  --lg-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06),
+    inset 0 9px 18px -12px rgba(255, 255, 255, 0.95),
+    inset 0 -12px 22px -14px rgba(15, 23, 42, 0.16),
+    0 26px 50px -26px rgba(15, 23, 42, 0.34),
+    0 3px 8px -3px rgba(15, 23, 42, 0.08);
+}
+
+/* Lensa bening: interior alpha rendah, saturasi tinggi, rim Fresnel +
+   catchlight atas/bawah + dispersi tepi cyan/amber. */
+.nav-loupe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 20;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  background:
+    radial-gradient(120% 90% at 50% -14%, rgba(255, 255, 255, 0.2), transparent 56%),
+    radial-gradient(80% 120% at 12% 116%, rgba(110, 215, 255, 0.1), transparent 62%),
+    radial-gradient(80% 120% at 88% 116%, rgba(255, 186, 120, 0.09), transparent 62%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.01) 46%, rgba(255, 255, 255, 0.06));
+  -webkit-backdrop-filter: blur(0.4px) saturate(210%) brightness(1.06);
+  backdrop-filter: blur(0.4px) saturate(210%) brightness(1.06);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.88),
+    inset 0 -1.5px 0 rgba(255, 255, 255, 0.24),
+    inset 1.5px 0 0 rgba(110, 215, 255, 0.44),
+    inset -1.5px 0 0 rgba(255, 186, 120, 0.4),
+    inset 3px 0 10px -3px rgba(110, 215, 255, 0.36),
+    inset -3px 0 10px -3px rgba(255, 186, 120, 0.32),
+    inset 0 -11px 18px -13px rgba(255, 255, 255, 0.42),
+    0 16px 30px -14px rgba(0, 0, 0, 0.6),
+    0 4px 13px -5px color-mix(in srgb, var(--accent, #9bd9ff) 45%, transparent);
+  transition: opacity 160ms ease;
+  will-change: transform, width, height;
+}
+.nav-loupe::before {
+  content: "";
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  top: 1px;
+  height: 52%;
+  border-radius: 50%;
+  background:
+    radial-gradient(58% 130% at 50% 0%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.14) 46%, transparent 76%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.28), transparent 82%);
+  pointer-events: none;
+}
+.nav-loupe::after {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  bottom: 1px;
+  height: 34%;
+  border-radius: 50%;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.42);
+  background: radial-gradient(58% 100% at 50% 100%, rgba(255, 255, 255, 0.22), transparent 72%);
+  pointer-events: none;
+}
+.nav-loupe.is-dragging {
+  border-color: rgba(255, 255, 255, 0.62);
+  background:
+    radial-gradient(120% 90% at 50% -14%, rgba(255, 255, 255, 0.1), transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.005) 48%, rgba(255, 255, 255, 0.03));
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1.5px 0 rgba(255, 255, 255, 0.28),
+    inset 1.5px 0 0 rgba(110, 215, 255, 0.5),
+    inset -1.5px 0 0 rgba(255, 186, 120, 0.46),
+    inset 3px 0 12px -3px rgba(110, 215, 255, 0.4),
+    inset -3px 0 12px -3px rgba(255, 186, 120, 0.36),
+    0 22px 40px -14px rgba(0, 0, 0, 0.65),
+    0 6px 16px -5px color-mix(in srgb, var(--accent, #9bd9ff) 55%, transparent);
+}
+[data-theme="light"] .nav-loupe {
+  border-color: rgba(255, 255, 255, 0.9);
+  background:
+    radial-gradient(120% 90% at 50% -14%, rgba(255, 255, 255, 0.72), transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.07) 48%, rgba(255, 255, 255, 0.26));
+}
+[data-glass-tier="frost"] .nav-loupe {
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  backdrop-filter: blur(12px) saturate(145%);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+[data-glass-tier="tint"] .nav-loupe {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+    0 10px 20px -10px rgba(0, 0, 0, 0.6);
+}
+
+/* Magnifikasi ikon berdasarkan jarak lensa (proximity), seperti iOS. */
+.nav-tab-ico {
+  position: relative;
+  display: grid;
+  place-items: center;
+  transform: scale(calc(1 + var(--prox, 0) * 0.14 - (1 - var(--prox, 0)) * 0.03));
+  transition: transform 180ms var(--lg-spring);
+}
+.nav-tab-glyph {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.nav-item.nav-drop {
+  color: #fff;
+}
+.nav-item.nav-drop .nav-tab-ico {
+  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent, #9bd9ff) 55%, transparent));
+}
+
+/* Micro-animation taktil pasca-sentuh (~700ms spring overshoot). */
+.nav-tab-glyph.is-popping > svg {
+  animation: tactile-pop 700ms cubic-bezier(0.18, 1.5, 0.34, 1) both;
+}
+.nav-tab-glyph.is-popping[data-kind="settings"] > svg {
+  animation: dial-spin 700ms cubic-bezier(0.2, 1.45, 0.34, 1) both;
+}
+.nav-tab-glyph.is-popping[data-kind="recap"] > svg {
+  animation: clock-sweep 700ms cubic-bezier(0.2, 1.4, 0.34, 1) both;
+}
+.tactile {
+  position: absolute;
+  inset: -7px;
+  pointer-events: none;
+  opacity: 0;
+}
+.nav-tab-glyph.is-popping .tactile-dial {
+  opacity: 1;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.9) 0deg 2.2deg,
+    transparent 2.2deg 22.5deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  animation: dial-ring 700ms cubic-bezier(0.2, 1.45, 0.34, 1) both;
+}
+.nav-tab-glyph.is-popping .tactile-sweep {
+  opacity: 1;
+  border-radius: 50%;
+  background: conic-gradient(
+    from -90deg,
+    color-mix(in srgb, var(--accent, #9bd9ff) 85%, white) 0deg 58deg,
+    transparent 58deg 360deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation: sweep-ring 700ms cubic-bezier(0.2, 1.4, 0.34, 1) both;
+}
+.nav-tab-glyph.is-popping .tactile-arc {
+  opacity: 1;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: color-mix(in srgb, var(--accent, #9bd9ff) 80%, white);
+  border-right-color: color-mix(in srgb, var(--accent, #9bd9ff) 40%, transparent);
+  animation: arc-ring 700ms cubic-bezier(0.2, 1.4, 0.34, 1) both;
+}
+.tactile-domino {
+  inset: 0;
+}
+.tactile-domino i {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent, #9bd9ff) 80%, white);
+  opacity: 0;
+}
+.tactile-domino i:nth-child(1) { left: 1px; top: 2px; }
+.tactile-domino i:nth-child(2) { right: 1px; top: 2px; }
+.tactile-domino i:nth-child(3) { left: 1px; bottom: 2px; }
+.tactile-domino i:nth-child(4) { right: 1px; bottom: 2px; }
+.nav-tab-glyph.is-popping .tactile-domino i {
+  animation: domino-dot 520ms cubic-bezier(0.2, 1.5, 0.34, 1) both;
+}
+.nav-tab-glyph.is-popping .tactile-domino i:nth-child(2) { animation-delay: 65ms; }
+.nav-tab-glyph.is-popping .tactile-domino i:nth-child(3) { animation-delay: 120ms; }
+.nav-tab-glyph.is-popping .tactile-domino i:nth-child(4) { animation-delay: 180ms; }
+
+@keyframes tactile-pop {
+  0% { transform: scale(1) rotate(0deg); }
+  28% { transform: scale(1.24) rotate(-7deg); }
+  52% { transform: scale(0.92) rotate(4deg); }
+  72% { transform: scale(1.07) rotate(-1.5deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+@keyframes dial-spin {
+  0% { transform: rotate(0deg); }
+  55% { transform: rotate(78deg); }
+  76% { transform: rotate(61deg); }
+  100% { transform: rotate(68deg); }
+}
+@keyframes dial-ring {
+  0% { transform: rotate(0deg); }
+  55% { transform: rotate(78deg); }
+  76% { transform: rotate(61deg); }
+  100% { transform: rotate(68deg); }
+}
+@keyframes clock-sweep {
+  0% { transform: rotate(0deg); }
+  58% { transform: rotate(168deg); }
+  78% { transform: rotate(140deg); }
+  100% { transform: rotate(150deg); }
+}
+@keyframes sweep-ring {
+  0% { transform: rotate(0deg) scale(0.9); }
+  40% { transform: rotate(190deg) scale(1.06); }
+  100% { transform: rotate(150deg) scale(1); }
+}
+@keyframes arc-ring {
+  0% { transform: rotate(-40deg) scale(0.86); }
+  45% { transform: rotate(230deg) scale(1.1); }
+  100% { transform: rotate(180deg) scale(1); }
+}
+@keyframes domino-dot {
+  0% { transform: scale(0.4); opacity: 0; }
+  35% { transform: scale(1.5); opacity: 1; }
+  70% { transform: scale(0.9); opacity: 0.9; }
+  100% { transform: scale(1); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-tab-glyph.is-popping > svg,
+  .nav-tab-glyph.is-popping .tactile,
+  .nav-tab-glyph.is-popping .tactile-domino i {
+    animation: none !important;
+  }
+  .nav-tab-glyph.is-popping .tactile { opacity: 0 !important; }
+  .nav-tab-ico { transition: none; }
+}
+[data-low-ram="true"] .nav-tab-glyph.is-popping > svg,
+[data-low-ram="true"] .nav-tab-glyph.is-popping .tactile,
+[data-low-ram="true"] .nav-tab-glyph.is-popping .tactile-domino i {
+  animation-duration: 1ms !important;
+}
+
+/* Tint adaptif bar navigasi: cukup pekat agar label nav terbaca di atas konten,
+   sementara lensa tetap bening (alpha <= 0.04). */
+:root { --nav-tint: rgba(255, 255, 255, 0.08); }
+[data-theme="light"] { --nav-tint: rgba(255, 255, 255, 0.62); }
+
+/* Backing gelap di belakang navbar: kaca tetap bening (tint 0.08), tetapi label
+   nav tidak bertabrakan dengan teks konten yang lewat di belakangnya. */
+.nav-dock {
+  background: linear-gradient(
+    to top,
+    rgba(4, 7, 13, 0.97) 0,
+    rgba(4, 7, 13, 0.96) 92px,
+    rgba(4, 7, 13, 0.55) 128px,
+    transparent 168px
+  ) !important;
+}
+[data-theme="light"] .nav-dock {
+  background: linear-gradient(
+    to top,
+    rgba(248, 250, 252, 0.97) 0,
+    rgba(248, 250, 252, 0.94) 92px,
+    rgba(248, 250, 252, 0.5) 128px,
+    transparent 168px
+  ) !important;
+}
+
+
+/* Versi C: indikator aktif berupa kunci neumorfik berwarna (volume). */
+.nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 33px;
+  height: 33px;
+  margin-left: -16.5px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent, #9bd9ff) 42%, transparent), color-mix(in srgb, var(--accent, #9bd9ff) 14%, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.4),
+    0 9px 18px -8px color-mix(in srgb, var(--accent, #9bd9ff) 90%, transparent);
+  transition: opacity 0.22s, transform 0.3s var(--lg-spring);
+  z-index: 0;
+}
+.nav-item[aria-current="page"] .nav-tab-glyph > svg { color: var(--accent, #9bd9ff); }
+.nav-item[aria-current="page"] > span:last-child { color: #fff; font-weight: 800; }

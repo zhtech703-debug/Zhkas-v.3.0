@@ -492,7 +492,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="nav-dock pointer-events-none absolute inset-x-0 bottom-0 z-40 bg-gradient-to-t from-[rgba(4,7,13,0.82)] via-[rgba(4,7,13,0.30)] to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pt-10">
+          <div className="nav-dock pointer-events-none absolute inset-x-0 bottom-0 z-40 bg-gradient-to-t from-[rgba(4,7,13,0.98)] via-[rgba(4,7,13,0.9)] to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pt-10">
             <div className="pointer-events-auto">
               <BottomNav
                 activeTab={activeTab}

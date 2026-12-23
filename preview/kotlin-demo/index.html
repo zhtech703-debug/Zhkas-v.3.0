@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ZhKas · Wabi Glass · Demo Preview Android Full Kotlin</title>
+    <meta name="description" content="Demo preview interaktif ZhKas versi Android full Kotlin: UI Wabi × Rajo Glass dengan tier Android 13+/12/7–11, spring physics, backup Drive terenkripsi, notifikasi tersaring, dan Room lokal." />
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="stage">
+      <!-- ============================ BRIEF (desktop) ============================ -->
+      <aside class="brief">
+        <span class="eyebrow"><i></i> Demo Preview · 23 Des 2026</span>
+        <h1>ZhKas Wabi Glass <span>Android full Kotlin</span></h1>
+        <p class="lead">
+          Prototipe interaktif tampilan, gerak, dan alur versi native dengan bahasa visual <b>Wabi</b> (sumi gelap / washi terang) dan
+          kaca <b>Rajo Glass</b>: tint, frost, rim, serta refraksi tepi yang menyesuaikan versi Android. Semua berjalan lokal di
+          browser dengan data contoh — untuk disetujui dulu sebelum dibangun sebagai project Android Kotlin + Jetpack Compose.
+        </p>
+
+        <div class="try-card">
+          <h3>Coba langsung di layar</h3>
+          <ul>
+            <li><b>Transfer</b> — tombol <b>+ → Transfer</b>: pilih <b>Dari akun</b> dan <b>Ke akun</b>, simpan, lalu cek saldo kedua rekening, riwayatnya, dan Statistik yang tetap netral.</li>
+            <li><b>Mode lipat</b> — tombol <b>Lipat · Standar · Terbuka</b> di bawah layar; saat terbuka, dock berubah jadi rail kiri dan halaman utama jadi dua kolom.</li>
+            <li><b>Kartu saldo</b> — gerakkan kursor untuk sheen &amp; tilt kaca; tekan ikon mata.</li>
+            <li><b>Tombol +</b> — keypad, template Pos, Scan Struk, Catat Suara, kategori <b>Lain-lain</b>, dan routing pinjaman.</li>
+            <li><b>Notifikasi, Akun, Budget</b> — terima/abaikan kandidat, kelola hutang &amp; langganan, ubah budget dan profil.</li>
+            <li><b>Pengaturan</b> — tema sumi/washi, aksen, <b>level kaca Android 13+ / 12 / 7–11</b>, Drive terenkripsi, ekspor, dan impor contoh CSV / rekap 6 kolom / backup.</li>
+            <li><b>Sheet</b> — geser handle ke bawah untuk menutup; Esc = back.</li>
+          </ul>
+        </div>
+
+        <section class="brief-section">
+          <h2>Yang diperbaiki &amp; dipertahankan</h2>
+          <div class="fix-list">
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Transfer tidak lagi nyangkut di satu rekening <span class="sev k">Kritis</span></b><p>Pilih rekening asal dan tujuan; saldo asal berkurang, tujuan bertambah secara atomik. Transfer muncul di mutasi kedua rekening, netral di statistik dan budget, serta efeknya dibalik saat diedit atau dihapus.</p></div>
+            </div>
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Backup Drive benar-benar terenkripsi <span class="sev k">Kritis</span></b><p>AES-256-GCM + passphrase/Keystore sebelum unggah, metadata jujur, satu file logis, auto-sync dua arah dengan merge per transaksi.</p></div>
+            </div>
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Notifikasi tidak menyimpan mentah <span class="sev k">Kritis</span></b><p>OTP, promo, dan mutasi non-transaksi dibuang di native; allowlist paket eksplisit; kandidat terenkripsi dengan TTL 24 jam.</p></div>
+            </div>
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Data lokal aman dari timpa kosong <span class="sev k">Kritis</span></b><p>Room SQLite transaksional + WAL &amp; migrasi; kegagalan baca tidak menimpa data; kegagalan simpan muncul ke pengguna.</p></div>
+            </div>
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Keamanan, aksesibilitas, tanpa WebView <span class="sev t">Tinggi</span></b><p>PIN + biometrik, samarkan saldo, FLAG_SECURE, BackHandler native, target sentuh ≥48dp, kontras AA, serta dialog konfirmasi sendiri (bukan window.confirm).</p></div>
+            </div>
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Fitur lama tetap lengkap <span class="sev s">Wajib</span></b><p>Kategori Lain-lain, template Pos, routing pinjaman, sumber dana “Diatur nanti”, budget salary-first, hutang/piutang CRUD + pembayaran, langganan, impor CSV &amp; rekap 6 kolom dengan deteksi duplikat, ekspor Excel/Word/PDF, dan statistik periode nyata.</p></div>
+            </div>
+            <div class="fix">
+              <span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>
+              <div><b>Kaca Rajo × Wabi hemat, indikator dock akurat <span class="sev s">Baru</span></b><p>Kaca hanya di navigasi, kontrol, dan kartu di atas konten — bukan di tiap baris. Lensa kaca bening dock bisa ditekan lalu <b>ditarik lepas bebas</b> dari bar mengikuti jari dengan pegas-damper, tab terdekat menyala sebagai target, lalu snap saat dilepas; <b>Catat</b> menjadi tombol ikon kaca bulat minimal di pojok kanan atas bar dan konten mengalir sampai navbar tanpa pita kosong. Menghormati <code>prefers-reduced-motion</code>. Tier Android 13+ memakai refraksi tepi + frost + rim; Android 12 frost + rim; Android 7–11 tint + rim tanpa blur. Breakpoint 680dp: tertutup memakai dock bawah, terbuka memakai rail samping dan konten dua kolom (tombol Terbuka selalu memaksa rail).</p></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="brief-section">
+          <h2>Arsitektur target (mengacu aol-mobile)</h2>
+          <div class="arch-grid">
+            <div class="arch"><span>UI</span><b>Jetpack Compose · Material 3 Expressive · AGSL/GraphicsLayer liquid</b></div>
+            <div class="arch"><span>State</span><b>ViewModel + StateFlow · unidirectional data flow</b></div>
+            <div class="arch"><span>Data</span><b>Room (SQLite) · DataStore · SQLCipher untuk kandidat notifikasi</b></div>
+            <div class="arch"><span>OCR</span><b>ML Kit Text Recognition on-device · parser struk &amp; multi-item</b></div>
+            <div class="arch"><span>Notifikasi</span><b>NotificationListenerService · filter OTP/promo native · allowlist eksplisit</b></div>
+            <div class="arch"><span>Sync</span><b>Google Drive appDataFolder · AES-256-GCM · WorkManager</b></div>
+            <div class="arch"><span>Suara</span><b>SpeechRecognizer Android + parser nominal lokal (opsional)</b></div>
+            <div class="arch"><span>Android</span><b>minSdk 26 · target 36 · tanpa WebView / Capacitor</b></div>
+          </div>
+        </section>
+
+        <section class="brief-section">
+          <h2>Referensi</h2>
+          <div class="refs">
+            <div class="ref">
+              <span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="3.5"/><path d="M3 10.5h18"/></svg></span>
+              <div><b>nazrielnr/aol-mobile — Artha Tracker</b>Pola Kotlin/Compose: Room + Flow, ML Kit OCR, notifikasi bank dengan konfirmasi, liquid glass (GraphicsLayer + AGSL), wallet card, dan floating bottom bar.</div>
+            </div>
+            <div class="ref">
+              <span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg></span>
+              <div><b>Referensi visual — Rajo Glass &amp; Wabi</b>Permukaan kaca dengan tint, frost, rim shine, dan refraksi tepi (Rajo Glass, rajolabs.com/glass), dipadukan palet tenang sumi/washi, enso, tanpa glow dekoratif dan tanpa warna neon.</div>
+            </div>
+          </div>
+        </section>
+
+        <div class="brief-actions">
+          <button class="btn-ghost" type="button" data-action="replay-intro">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg>
+            Putar ulang animasi masuk
+          </button>
+        </div>
+        <p class="foot-note">
+          Demo ini statis (HTML/CSS/JS, tanpa CDN &amp; tanpa dependensi) dan hanya menyimpan state di memori. Scan struk, suara,
+          sinkron Drive, impor, dan ekspor di sini adalah simulasi yang diberi label jelas; angka statistik dihitung dari data contoh.
+          Setelah arah visual &amp; alur disetujui, langkah berikutnya: buat project Android Kotlin (Compose + Room + ML Kit + WorkManager) lalu build APK demo untuk uji perangkat nyata.
+        </p>
+      </aside>
+
+      <!-- ============================ PHONE ============================ -->
+      <div class="device-wrap">
+        <div class="skin-switch" role="group" aria-label="Pilih tampilan UI">
+          <span class="skin-label">Tampilan</span>
+          <button type="button" class="skin-btn on" data-action="skin" data-skin="wabi" title="Hangat, sumi gelap, aksen lumut">Wabi</button>
+          <button type="button" class="skin-btn" data-action="skin" data-skin="washi" title="Hangat, kertas terang, aksen lumut">Washi</button>
+          <button type="button" class="skin-btn" data-action="skin" data-skin="glacier" title="Dingin, biru malam, aksen es">Glacier</button>
+          <button type="button" class="skin-btn" data-action="skin" data-skin="neumorph" title="Soft UI gelap, permukaan timbul">Neumorph</button>
+          <button type="button" class="skin-btn" data-action="skin" data-skin="liquid" title="Kaca sangat bening, aurora, kontrol berlapis">Liquid</button>
+        </div>
+        <div class="skin-switch" role="group" aria-label="Rasa animasi dock">
+          <span class="skin-label">Rasa</span>
+          <button type="button" class="skin-btn on" data-action="feel" data-feel="rajo" title="Paritas GlassTabBar Rajo: pil diam, lensa air, flick">Rajo</button>
+          <button type="button" class="skin-btn" data-action="feel" data-feel="drop" title="Tetesan hilang saat berhenti, volume ikon aktif">Tetes C</button>
+        </div>
+        <div class="phone" id="phone">
+          <div class="phone-screen" id="phoneScreen" data-theme="dark">
+            <div class="app-ambient"></div>
+
+            <div class="statusbar" aria-hidden="true">
+              <span>09:41</span>
+              <span class="cam"></span>
+              <span class="sys">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 18v-3M9 18v-6M14 18V9M19 18V6"/></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5a12 12 0 0 1 17 0M6.5 12.8a7.8 7.8 0 0 1 11 0M9.6 16a3.6 3.6 0 0 1 4.8 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg>
+                <span class="batt">86%
+                  <svg viewBox="0 0 26 14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="2" width="20" height="10" rx="3"/><rect x="3" y="4" width="14" height="6" rx="1.5" fill="currentColor" stroke="none"/><path d="M23.5 5v4" stroke-linecap="round"/></svg>
+                </span>
+              </span>
+            </div>
+
+            <main class="screen" id="screen" aria-live="polite"></main>
+            <nav class="dock" id="dock" aria-label="Navigasi utama"></nav>
+            <div class="sheet-root" id="sheetRoot"></div>
+            <div class="modal-root" id="modalRoot"></div>
+            <div class="toast-root" id="toastRoot" aria-live="polite"></div>
+          </div>
+        </div>
+        <div class="dev-switch" role="group" aria-label="Mode perangkat lipat">
+          <button class="dev-btn" type="button" data-device="cover">Lipat</button>
+          <button class="dev-btn on" type="button" data-device="phone">Standar</button>
+          <button class="dev-btn" type="button" data-device="unfolded">Terbuka</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./js/core.js"></script>
+    <script src="./js/screens.js"></script>
+    <script src="./js/sheets.js"></script>
+    <script src="./js/actions.js"></script>
+    <script src="./js/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "failover": {
+      "name": "Free Failover (Gemini -> Groq -> OpenRouter -> Ollama)",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:8787/v1",
+        "apiKey": "local-failover-no-auth"
+      },
+      "models": {
+        "auto-free": {
+          "name": "Auto Free Failover",
+          "limit": {
+            "context": 128000,
+            "output": 8192
+          }
+        }
+      }
+    }
+  },
+  "model": "failover/auto-free"
+}
