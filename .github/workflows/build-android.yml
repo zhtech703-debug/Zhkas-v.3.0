@@ -31,11 +31,10 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK 37 & accept licenses
+      - name: Install Android SDK 36 & accept licenses
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" || true
-          sdkmanager "platforms;android-37" "build-tools;36.0.0" || sdkmanager "platforms;android-37"
+          sdkmanager "platform-tools" "platforms;android-36"
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -49,6 +48,9 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          # SDK 37 belum tersedia di repositori Android; bangun dengan platform 36.
+          sed -i 's/compileSdkVersion = .*/compileSdkVersion = 36/' android/variables.gradle
+          sed -i 's/targetSdkVersion = .*/targetSdkVersion = 36/' android/variables.gradle
           chmod +x android/gradlew
 
       - name: Build Debug APK (for testers)
