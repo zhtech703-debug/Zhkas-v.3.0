@@ -1,0 +1,6 @@
+{
+  "name": "LiquidGlass Studio — Android & OpenCode Skill",
+  "description": "Interactive iOS Liquid Glass optical preview for Android apps (React Native @rajolabs/glass & Jetpack Compose AGSL) with exportable OpenCode SKILL.md.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
