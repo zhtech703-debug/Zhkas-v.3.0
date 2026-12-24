@@ -240,11 +240,22 @@ export function SettingsView({
               Target gaji bulanan (Rp)
             </label>
             <input
-              type="number"
-              step={500000}
-              value={profile.incomeTarget}
-              onChange={(e) => onUpdateProfile({ incomeTarget: Number(e.target.value) })}
+              type="text"
+              value={profile.incomeTarget >= 1000000 ? formatRupiah(profile.incomeTarget) : profile.incomeTarget}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^\d]/g, ''); // strip non-digits
+                let value = Number(raw);
+                // Support suffixes like "jt" or "rb" like catat quick-entry
+                const jtMatch = e.target.value.match(/(\d+(?:\.\d+)?)\s*jt/i);
+                const rbMatch = e.target.value.match(/(\d+(?:\.\d+)?)\s*rb/i);
+                if (jtMatch) value = parseFloat(jtMatch[1]) * 1_000_000;
+                if (rbMatch) value = parseFloat(rbMatch[1]) * 1_000;
+                // Clamp to reasonable min and step
+                value = Math.max(0, Math.round(value / 500000) * 500000);
+                onUpdateProfile({ incomeTarget: value });
+              }}
               className="w-full rounded-2xl border border-white/20 bg-white/10 px-3.5 py-2 font-mono text-sm text-white tabular-nums focus:border-white/50 focus:outline-none"
+              placeholder="Contoh: 5000000 atau 5jt atau 5000rb"
             />
           </div>
           <div className="mt-3 sm:col-span-2">
