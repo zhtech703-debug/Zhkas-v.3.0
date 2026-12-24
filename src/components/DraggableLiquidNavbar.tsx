@@ -25,13 +25,14 @@ interface DraggableLiquidNavbarProps {
 }
 
 /**
- * Crystal-Clear iOS 26 / ZhKas Kotlin Demo Draggable Liquid Glass Navbar:
- * - Free 2D droplet pulling: hold and drag the clear glass lens freely out of the
- *   bar in both X and Y with requestAnimationFrame spring-damper inertia.
+ * ZhKas Liquid Glass Navbar:
+ * - The clear glass droplet slides along the bar with spring-damper inertia.
+ * - The droplet is strictly clamped inside the navbar track (no free 2D pull or
+ *   rubber-band overshoot outside the bar) so it never floats past the dock.
  * - Supports both horizontal bottom dock (Lipat / Standar) and vertical side rail
  *   (Terbuka / Foldable unfolded mode).
- * - Nearest tab lights up as a drop target with light haptic tick; releasing far
- *   away from the bar springs the droplet gracefully back to its home tab.
+ * - Nearest tab lights up as a drop target with a light haptic tick; releasing
+ *   snaps the droplet to that tab.
  */
 export function DraggableLiquidNavbar({
   items,
@@ -153,12 +154,14 @@ export function DraggableLiquidNavbar({
     typeof window !== 'undefined' &&
     Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
+  // Drop target always lands on a real slot inside the bar ([0, count - 1]).
   const applyRubberBand = (rawIndex: number) => {
-    if (rawIndex < 0) return rawIndex * 0.25;
-    if (rawIndex > count - 1) return count - 1 + (rawIndex - (count - 1)) * 0.25;
-    return rawIndex;
+    if (count <= 1) return 0;
+    return Math.max(0, Math.min(count - 1, rawIndex));
   };
 
+  // Pointer mapping keeps the droplet inside the track. freeX/freeY stay 0 so
+  // the animated pill never drifts vertically or horizontally out of the bar.
   const mapPointer = (clientX: number, clientY: number) => {
     const el = trackRef.current;
     if (!el) {
@@ -170,15 +173,15 @@ export function DraggableLiquidNavbar({
       const rawIdx = (clientY - rect.top - slotH * 0.5) / slotH;
       const clampedIdx = applyRubberBand(rawIdx);
       const offX = clientX - (rect.left + rect.width / 2);
-      const rubberX = Math.sign(offX) * Math.min(92, Math.abs(offX) * 0.72);
-      const offY = clientY - (rect.top + (Math.max(0, Math.min(count - 1, rawIdx)) + 0.5) * slotH);
-      const tooFar = Math.abs(offX) > rect.width * 1.45;
+      const offY = clientY - (rect.top + rect.height / 2);
+      const tooFar =
+        Math.abs(offX) > rect.width * 1.45 || Math.abs(offY) > rect.height * 0.85;
       const hoverIdx = tooFar ? -1 : Math.max(0, Math.min(count - 1, Math.round(rawIdx)));
       return {
         index: clampedIdx,
         hoverIdx,
-        freeX: rubberX,
-        freeY: Math.max(-28, Math.min(28, offY * 0.35)),
+        freeX: 0,
+        freeY: 0,
         tooFar,
       };
     }
@@ -187,15 +190,15 @@ export function DraggableLiquidNavbar({
     const rawIdx = (clientX - rect.left - slotW * 0.5) / slotW;
     const clampedIdx = applyRubberBand(rawIdx);
     const offY = clientY - (rect.top + rect.height / 2);
-    const rubberY = Math.sign(offY) * Math.min(92, Math.abs(offY) * 0.72);
-    const offX = clientX - (rect.left + (Math.max(0, Math.min(count - 1, rawIdx)) + 0.5) * slotW);
-    const tooFar = Math.abs(offY) > rect.height * 1.85;
+    const offX = clientX - (rect.left + rect.width / 2);
+    const tooFar =
+      Math.abs(offY) > rect.height * 0.85 || Math.abs(offX) > rect.width * 0.85;
     const hoverIdx = tooFar ? -1 : Math.max(0, Math.min(count - 1, Math.round(rawIdx)));
     return {
       index: clampedIdx,
       hoverIdx,
-      freeX: Math.max(-28, Math.min(28, offX * 0.35)),
-      freeY: rubberY,
+      freeX: 0,
+      freeY: 0,
       tooFar,
     };
   };
@@ -273,17 +276,14 @@ export function DraggableLiquidNavbar({
   const lift = renderState.lift;
   const elastic = Math.max(0.25, Math.min(1.6, config.elasticity || 1));
 
-  // Hydrodynamic stretch proportional to spring velocity
-  const velMagnitude = Math.min(0.32, Math.abs(renderState.vel) * 0.032 * elastic);
-  const scaleX = isVertical
-    ? 1 + lift * 0.24 * elastic - velMagnitude * 0.36
-    : 1 + lift * 0.22 * elastic + velMagnitude;
-  const scaleY = isVertical
-    ? 1 + lift * 0.22 * elastic + velMagnitude
-    : 1 + lift * 0.28 * elastic - velMagnitude * 0.42;
+  // Subtle hydrodynamic feedback only. Stretch/tilt is capped so the droplet
+  // (including its highlight/shadow) always stays inside the navbar bounds.
+  const velMagnitude = Math.min(0.012, Math.abs(renderState.vel) * 0.006 * elastic);
+  const scaleX = (isVertical ? 1 + lift * 0.02 * elastic : 1 + lift * 0.02 * elastic) + velMagnitude;
+  const scaleY = (isVertical ? 1 + lift * 0.02 * elastic - velMagnitude : 1 + lift * 0.02 * elastic - velMagnitude);
   const tiltDeg = Math.max(
-    -6,
-    Math.min(6, (isVertical ? -renderState.vel : renderState.vel) * 0.45)
+    -1.5,
+    Math.min(1.5, (isVertical ? -renderState.vel : renderState.vel) * 0.12)
   );
 
   // Specular highlight tracks drag pull vector
@@ -317,8 +317,8 @@ export function DraggableLiquidNavbar({
       themeMode={themeMode}
       radius={isVertical ? 34 : 999}
       interactive={false}
-      allowOverflow={true}
-      className={`select-none touch-none p-1.5 ${
+      allowOverflow={false}
+      className={`select-none touch-none overflow-hidden p-1.5 ${
         isLight ? 'border border-slate-900/12 shadow-[0_12px_32px_-10px_rgba(15,23,42,0.28)]' : ''
       } ${className}`}
     >
@@ -356,7 +356,7 @@ export function DraggableLiquidNavbar({
                     bottom: 0,
                     left: 0,
                     width: `${100 / count}%`,
-                    transform: `translate3d(calc(${activePos * 100}% + ${renderState.freeX}px), ${renderState.freeY - lift * 3.5}px, 0) scale(${scaleX}, ${scaleY}) rotate(${tiltDeg}deg)`,
+                    transform: `translate3d(calc(${activePos * 100}% + ${renderState.freeX}px), ${renderState.freeY}px, 0) scale(${scaleX}, ${scaleY}) rotate(${tiltDeg}deg)`,
                     willChange: 'transform',
                   }
             }

@@ -1,0 +1,10 @@
+{
+  "name": "speech-input",
+  "version": "1.0.0",
+  "description": "Android SpeechRecognizer bridge for ZhKas voice transaction entry (on-device speech service).",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}

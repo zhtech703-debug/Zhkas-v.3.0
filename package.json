@@ -22,8 +22,10 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
+    "mlkit-ocr": "file:plugins/mlkit-ocr",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "speech-input": "file:plugins/speech-input",
     "vite": "^8.3.0",
     "xlsx": "^0.18.5"
   },

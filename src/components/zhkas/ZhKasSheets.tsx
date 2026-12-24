@@ -54,6 +54,13 @@ import {
   NewDebtPayload,
   NewTransactionPayload,
 } from '../../lib/zhkasStore';
+import { recognizeReceiptFromBlob } from '../../lib/receiptOcr';
+import {
+  cancelNativeSpeech,
+  isNativeSpeechAvailable,
+  isNativeSpeechPlatform,
+  startNativeSpeech,
+} from '../../lib/speechInput';
 import { AndroidTier, GlassConfig } from '../../types/glass';
 import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { CategoryIcon } from './CategoryIcon';
@@ -665,13 +672,35 @@ export function AddTransactionSheet({
   );
 }
 
-/* ================= VOICE CAPTURE SHEET (Reference Image 2) ================= */
+/* ================= VOICE CAPTURE SHEET ================= */
 interface VoiceCaptureSheetProps {
   accounts: BankAccount[];
   config: GlassConfig;
   tier: AndroidTier;
   onClose: () => void;
   onApply: (prefill: CapturePrefill) => void;
+}
+
+type WebSpeechRecognition = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+};
+
+function getWebSpeechCtor(): (new () => WebSpeechRecognition) | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: new () => WebSpeechRecognition;
+    webkitSpeechRecognition?: new () => WebSpeechRecognition;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
 export function VoiceCaptureSheet({
@@ -682,84 +711,163 @@ export function VoiceCaptureSheet({
   onApply,
 }: VoiceCaptureSheetProps) {
   const isLight = useThemeMode() === 'light';
-  const [phase, setPhase] = useState<'listening' | 'done'>('listening');
-  const [transcript, setTranscript] = useState('beli kopi susu 25 ribu');
+  const [phase, setPhase] = useState<'idle' | 'listening' | 'done' | 'error'>('listening');
+  const [transcript, setTranscript] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [runId, setRunId] = useState(0);
+  const sessionRef = useRef(0);
+  const webRecRef = useRef<WebSpeechRecognition | null>(null);
 
   useEffect(() => {
+    const session = ++sessionRef.current;
+    let disposed = false;
+    let lastText = '';
+
     setPhase('listening');
-    setTranscript('beli kopi susu 25 ribu');
+    setTranscript('');
+    setErrorMsg(null);
 
-    type SpeechCtor = new () => {
-      lang: string;
-      interimResults: boolean;
-      maxAlternatives: number;
-      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-      onerror: (() => void) | null;
-      onend: (() => void) | null;
-      start: () => void;
-      stop: () => void;
+    const fail = (message: string) => {
+      if (disposed || session !== sessionRef.current) return;
+      setPhase('error');
+      setErrorMsg(message);
     };
 
-    const win = window as unknown as {
-      SpeechRecognition?: SpeechCtor;
-      webkitSpeechRecognition?: SpeechCtor;
-    };
-    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
-
-    let timerId: number | null = window.setTimeout(() => {
-      setPhase('done');
-    }, 2400);
-
-    let recognition: InstanceType<SpeechCtor> | null = null;
-    if (Rec) {
+    const startWeb = () => {
+      const Rec = getWebSpeechCtor();
+      if (!Rec) {
+        fail('Pengenalan suara tidak tersedia di browser ini. Ketik transaksi manual di kolom teks.');
+        return;
+      }
       try {
-        recognition = new Rec();
-        recognition.lang = 'id-ID';
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
-        recognition.onresult = (event) => {
-          const last = event.results[event.results.length - 1];
-          const text = last?.[0]?.transcript?.trim();
+        const rec = new Rec();
+        webRecRef.current = rec;
+        rec.lang = 'id-ID';
+        rec.interimResults = true;
+        rec.continuous = false;
+        rec.maxAlternatives = 1;
+        rec.onresult = (event) => {
+          if (disposed || session !== sessionRef.current) return;
+          let finalText = '';
+          let interimText = '';
+          for (let i = 0; i < event.results.length; i += 1) {
+            const result = event.results[i] as ArrayLike<{ transcript: string }> & {
+              isFinal?: boolean;
+            };
+            const part = result?.[0]?.transcript || '';
+            if (result?.isFinal) finalText += part;
+            else interimText += part;
+          }
+          const text = (finalText || interimText).trim();
           if (text) {
+            lastText = finalText.trim() || text;
             setTranscript(text);
-            if (timerId !== null) {
-              window.clearTimeout(timerId);
-              timerId = null;
-            }
           }
         };
-        recognition.onerror = () => {
-          // Keep smooth local preview demo fallback
+        rec.onerror = (event) => {
+          const code = String(event?.error || '');
+          if (code === 'no-speech') {
+            fail('Suara tidak terdengar. Coba bicara lebih dekat lalu ulangi, atau ketik manual.');
+          } else if (code === 'not-allowed' || code === 'service-not-allowed') {
+            fail('Izin mikrofon ditolak. Izinkan mikrofon lalu ulangi, atau ketik manual.');
+          } else if (code === 'network') {
+            fail('Pengenalan suara butuh koneksi internet. Coba lagi saat online atau ketik manual.');
+          } else {
+            fail('Pengenalan suara gagal. Coba lagi atau ketik transaksi manual.');
+          }
         };
-        recognition.onend = () => {
-          setPhase('done');
+        rec.onend = () => {
+          if (disposed || session !== sessionRef.current) return;
+          webRecRef.current = null;
+          if (lastText.trim()) {
+            setTranscript(lastText.trim());
+            setPhase('done');
+          } else {
+            setPhase('error');
+            setErrorMsg('Tidak ada suara yang dikenali. Coba lagi atau ketik transaksi manual.');
+          }
         };
-        recognition.start();
+        rec.start();
       } catch {
-        // Fallback to local demo simulation timer
+        fail('Gagal memulai pengenalan suara. Coba lagi atau ketik manual.');
       }
-    }
+    };
+
+    const run = async () => {
+      if (isNativeSpeechPlatform()) {
+        const available = await isNativeSpeechAvailable();
+        if (disposed || session !== sessionRef.current) return;
+        if (!available) {
+          fail(
+            'Layanan pengenalan suara tidak tersedia di perangkat ini. Ketik transaksi manual di kolom teks.'
+          );
+          return;
+        }
+        try {
+          const text = await startNativeSpeech('id-ID', (partial) => {
+            if (!disposed && session === sessionRef.current) setTranscript(partial);
+          });
+          if (disposed || session !== sessionRef.current) return;
+          setTranscript(text);
+          setPhase('done');
+        } catch (error) {
+          const err = error as { message?: string };
+          fail(err?.message || 'Pengenalan suara gagal. Coba lagi atau ketik manual.');
+        }
+        return;
+      }
+      startWeb();
+    };
+    void run();
 
     return () => {
-      if (timerId !== null) window.clearTimeout(timerId);
-      try {
-        recognition?.stop();
-      } catch {
-        // Ignore stop errors
+      disposed = true;
+      const rec = webRecRef.current;
+      webRecRef.current = null;
+      if (rec) {
+        try {
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+          if (rec.abort) rec.abort();
+          else rec.stop();
+        } catch {
+          // Ignore Web Speech cleanup failures
+        }
       }
+      void cancelNativeSpeech();
     };
   }, [runId]);
 
   const normalized = transcript
     .replace(/\bribu\b/gi, 'rb')
     .replace(/\bjuta\b/gi, 'jt')
+    .trim()
     .replace(/^beli\s+/i, '');
-  const parsed = parseQuickEntry(normalized, accounts) ?? {
-    type: 'expense' as const,
-    name: 'Kopi susu',
-    category: 'makan' as const,
-    amount: 25_000,
+  const parsed = normalized ? parseQuickEntry(normalized, accounts) : null;
+  const canApply = phase === 'done' && Boolean(parsed) && (parsed?.amount || 0) > 0;
+
+  const handleTranscriptChange = (value: string) => {
+    if (phase === 'listening') {
+      sessionRef.current += 1;
+      void cancelNativeSpeech();
+      const rec = webRecRef.current;
+      webRecRef.current = null;
+      if (rec) {
+        try {
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+          if (rec.abort) rec.abort();
+          else rec.stop();
+        } catch {
+          // Ignore Web Speech cleanup failures
+        }
+      }
+    }
+    setTranscript(value);
+    setErrorMsg(null);
+    setPhase(value.trim() ? 'done' : 'idle');
   };
 
   const orbBase = isLight ? '#0ea5e9' : '#bfcea6';
@@ -773,43 +881,39 @@ export function VoiceCaptureSheet({
       tier={tier}
       onClose={onClose}
     >
-      <div className="space-y-6 pt-2">
+      <div className="space-y-5 pt-2">
         {/* Centered 3D Luminous Orb Stage */}
-        <div className="relative flex h-[220px] items-center justify-center">
-          {/* Concentric static halo ring */}
+        <div className="relative flex h-[188px] items-center justify-center">
           <div
             aria-hidden="true"
-            className="h-[196px] w-[196px] rounded-full border"
+            className="h-[168px] w-[168px] rounded-full border"
             style={{
               borderColor: isLight ? 'rgba(14,165,233,0.16)' : 'rgba(191,206,166,0.12)',
             }}
           />
-          {/* Expanding pulse ring while listening */}
           {phase === 'listening' && (
             <div
               aria-hidden="true"
-              className="zh-orb-ripple absolute h-[144px] w-[144px] rounded-full border"
+              className="zh-orb-ripple absolute h-[124px] w-[124px] rounded-full border"
               style={{
                 borderColor: isLight ? 'rgba(14,165,233,0.38)' : 'rgba(191,206,166,0.32)',
               }}
             />
           )}
-          {/* Ambient radial glow */}
           <div
             aria-hidden="true"
-            className="absolute h-[168px] w-[168px] rounded-full blur-2xl"
+            className="absolute h-[148px] w-[148px] rounded-full blur-2xl"
             style={{
               background: isLight
                 ? 'radial-gradient(circle, rgba(14,165,233,0.28) 0%, transparent 72%)'
                 : 'radial-gradient(circle, rgba(191,206,166,0.32) 0%, transparent 72%)',
             }}
           />
-          {/* 3D Luminous Sphere */}
           <button
             type="button"
             onClick={() => setRunId((n) => n + 1)}
-            aria-label="Ulangi perekaman suara"
-            className={`absolute h-[96px] w-[96px] rounded-full transition-transform active:scale-95 ${
+            aria-label={phase === 'listening' ? 'Mulai ulang perekaman suara' : 'Rekam suara lagi'}
+            className={`absolute flex h-[84px] w-[84px] items-center justify-center rounded-full transition-transform active:scale-95 ${
               phase === 'listening' ? 'zh-orb-breathe' : ''
             }`}
             style={{
@@ -820,18 +924,30 @@ export function VoiceCaptureSheet({
                 ? '0 10px 30px -6px rgba(14,165,233,0.5), inset 0 -6px 14px rgba(3,105,161,0.3)'
                 : '0 0 36px rgba(191,206,166,0.42), inset 0 -8px 18px rgba(40,52,30,0.32)',
             }}
-          />
-        </div>
-
-        {/* Live Transcript Status */}
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="flex items-center justify-center gap-2.5 text-sm font-medium text-white/90">
+          >
             {phase === 'listening' ? (
               <span
                 aria-hidden="true"
-                className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/20"
+                className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-slate-950/20"
+                style={{ borderTopColor: isLight ? '#0f172a' : '#0b1220' }}
+              />
+            ) : (
+              <Mic className="h-6 w-6" style={{ color: isLight ? '#0f172a' : '#111827' }} />
+            )}
+          </button>
+        </div>
+
+        {/* Live Status */}
+        <div className="flex flex-col items-center gap-2 text-center">
+          <div className="flex items-center justify-center gap-2 text-sm font-medium text-white/90">
+            {phase === 'listening' ? (
+              <span
+                aria-hidden="true"
+                className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-white/20"
                 style={{ borderTopColor: orbBase }}
               />
+            ) : phase === 'error' ? (
+              <X className="h-4 w-4 shrink-0 text-rose-300" />
             ) : (
               <Check
                 className="h-4 w-4 shrink-0"
@@ -840,53 +956,112 @@ export function VoiceCaptureSheet({
             )}
             <span className="truncate">
               {phase === 'listening'
-                ? `Mendengarkan "${transcript}"...`
-                : `Terdeteksi: ${parsed.name} · ${formatRupiah(parsed.amount)}`}
+                ? transcript
+                  ? `Mendengarkan "${transcript}"...`
+                  : 'Mendengarkan... ucapkan mis. "kopi susu 25 ribu"'
+                : phase === 'error'
+                  ? 'Suara belum terbaca'
+                  : parsed
+                    ? `Terdeteksi: ${parsed.name} · ${formatRupiah(parsed.amount)}`
+                    : 'Ketik transaksi di kolom bawah'}
             </span>
           </div>
-
-          {phase === 'done' && (
-            <div className="flex w-full items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setRunId((n) => n + 1)}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Ulangi
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onApply({
-                    type: parsed.type,
-                    amount: parsed.amount,
-                    name: parsed.name,
-                    category: parsed.category,
-                    note: `Input suara: "${transcript}"`,
-                    banner: `Terisi dari suara: "${transcript}"`,
-                  })
-                }
-                className="inline-flex min-h-[44px] flex-[1.5] items-center justify-center gap-1.5 rounded-2xl text-xs font-bold text-slate-950 hover:brightness-105"
-                style={{ backgroundColor: isLight ? 'var(--zh-accent, #7DD3FC)' : '#bfcea6' }}
-              >
-                <Check className="h-4 w-4" />
-                Pakai ke Form
-              </button>
-            </div>
+          {errorMsg && (
+            <p className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-rose-100">
+              {errorMsg}
+            </p>
           )}
         </div>
 
-        {/* Bottom Kotlin Info Box */}
-        <div className="flex items-start gap-3 rounded-2xl border border-white/15 bg-white/6 p-4 text-xs leading-relaxed text-white/75">
+        {/* Editable transcript / manual fallback */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="zh-voice-transcript"
+            className="block text-left text-[11px] font-medium text-white/65"
+          >
+            Hasil suara (bisa dikoreksi atau diketik manual)
+          </label>
+          <textarea
+            id="zh-voice-transcript"
+            rows={2}
+            value={transcript}
+            onChange={(e) => handleTranscriptChange(e.target.value)}
+            placeholder='Contoh: kopi susu 25 ribu, bensin 50rb, gaji 5jt'
+            className="w-full resize-none rounded-2xl border border-white/15 bg-white/8 px-3.5 py-2.5 text-sm text-white placeholder:text-white/35 focus:border-sky-300/60 focus:outline-none"
+          />
+        </div>
+
+        {/* Parsed preview */}
+        {canApply && parsed && (
+          <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/6 px-4 py-3 text-left">
+            <div className="min-w-0">
+              <p className="text-[10.5px] uppercase tracking-wide text-white/55">Terdeteksi</p>
+              <p className="truncate text-sm font-semibold text-white">{parsed.name}</p>
+              <p className="text-[11px] text-white/60">
+                {parsed.type === 'income'
+                  ? 'Pemasukan'
+                  : parsed.type === 'transfer'
+                    ? 'Transfer'
+                    : CATEGORY_META[parsed.category as CategoryKey]?.label || 'Lainnya'}
+              </p>
+            </div>
+            <p className="shrink-0 font-display text-lg font-bold tabular-nums text-white">
+              {formatRupiah(parsed.amount)}
+            </p>
+          </div>
+        )}
+        {phase === 'done' && transcript.trim() && !parsed && (
+          <p className="rounded-xl border border-amber-300/25 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+            Nominal belum terbaca. Tulis nama dan harga, mis. &ldquo;kopi susu 25 ribu&rdquo;.
+          </p>
+        )}
+        {phase === 'done' && parsed && parsed.amount <= 0 && (
+          <p className="rounded-xl border border-amber-300/25 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+            Nominal belum terbaca. Tambahkan harga, mis. &ldquo;{parsed.name.toLowerCase()} 25 ribu&rdquo;.
+          </p>
+        )}
+
+        {/* Actions */}
+        <div className="flex w-full items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRunId((n) => n + 1)}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Rekam Ulang
+          </button>
+          <button
+            type="button"
+            disabled={!canApply}
+            onClick={() => {
+              if (!parsed || !canApply) return;
+              onApply({
+                type: parsed.type,
+                amount: parsed.amount,
+                name: parsed.name,
+                category: parsed.category as CategoryKey,
+                note: `Input suara: "${transcript.trim()}"`,
+                banner: `Terisi dari suara: "${transcript.trim()}". Periksa lalu simpan.`,
+              });
+            }}
+            className="inline-flex min-h-[44px] flex-[1.5] items-center justify-center gap-1.5 rounded-2xl text-xs font-bold text-slate-950 transition-opacity hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
+            style={{ backgroundColor: isLight ? 'var(--zh-accent, #7DD3FC)' : '#bfcea6' }}
+          >
+            <Check className="h-4 w-4" />
+            Pakai ke Form
+          </button>
+        </div>
+
+        {/* Info Box */}
+        <div className="flex items-start gap-3 rounded-2xl border border-white/15 bg-white/6 p-3.5 text-[11px] leading-relaxed text-white/70">
           <Mic
             className="mt-0.5 h-4 w-4 shrink-0"
             style={{ color: isLight ? '#0369a1' : '#bfcea6' }}
           />
           <p>
-            <strong className="font-semibold text-white">Di build Kotlin:</strong> memakai
-            SpeechRecognizer bawaan Android (bisa online/offline sesuai layanan perangkat) dan parser
-            nominal lokal. Tidak ada audio yang dikirim ke server ZhKas.
+            Suara dikenali oleh layanan pengenalan suara perangkat (SpeechRecognizer) lalu
+            nominalnya diurai secara lokal. Tidak ada audio yang dikirim ke server ZhKas.
           </p>
         </div>
       </div>
@@ -894,13 +1069,24 @@ export function VoiceCaptureSheet({
   );
 }
 
-/* ================= RECEIPT SCAN SHEET (Reference Image 3) ================= */
+/* ================= RECEIPT SCAN SHEET ================= */
 interface ReceiptScanSheetProps {
   config: GlassConfig;
   tier: AndroidTier;
   onClose: () => void;
   onApply: (prefill: CapturePrefill) => void;
 }
+
+const SCAN_CATEGORY_KEYS: CategoryKey[] = [
+  'makan',
+  'transport',
+  'belanja',
+  'tagihan',
+  'hiburan',
+  'kesehatan',
+  'lainnya',
+  'hutang',
+];
 
 export function ReceiptScanSheet({
   config,
@@ -909,32 +1095,111 @@ export function ReceiptScanSheet({
   onApply,
 }: ReceiptScanSheetProps) {
   const isLight = useThemeMode() === 'light';
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [phase, setPhase] = useState<'scanning' | 'done'>('scanning');
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const galleryRef = useRef<HTMLInputElement>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const runSeqRef = useRef(0);
+  const [phase, setPhase] = useState<'idle' | 'scanning' | 'done' | 'error'>('idle');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [scanId, setScanId] = useState(0);
-
-  useEffect(() => {
-    setPhase('scanning');
-    const id = window.setTimeout(() => setPhase('done'), 2200);
-    return () => window.clearTimeout(id);
-  }, [scanId]);
+  const [status, setStatus] = useState('Ambil foto struk atau pilih dari galeri.');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [merchant, setMerchant] = useState('');
+  const [amountDigits, setAmountDigits] = useState('');
+  const [category, setCategory] = useState<CategoryKey>('lainnya');
+  const [itemCount, setItemCount] = useState(0);
+  const [rawText, setRawText] = useState('');
+  const [showRawText, setShowRawText] = useState(false);
 
   useEffect(() => {
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      runSeqRef.current += 1;
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
     };
-  }, [previewUrl]);
+  }, []);
 
-  const handlePickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(URL.createObjectURL(file));
-    setScanId((n) => n + 1);
+
+    const seq = ++runSeqRef.current;
+    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+    const url = URL.createObjectURL(file);
+    objectUrlRef.current = url;
+    setPreviewUrl(url);
+    setPhase('scanning');
+    setErrorMsg(null);
+    setRawText('');
+    setMerchant('');
+    setAmountDigits('');
+    setItemCount(0);
+    setShowRawText(false);
+    setStatus('Membaca teks struk di perangkat...');
+
+    try {
+      const { text, parsed } = await recognizeReceiptFromBlob(file);
+      if (seq !== runSeqRef.current) return;
+      const name = String(parsed.merchantName || parsed.name || '').trim() || 'Struk Belanja';
+      const amount = Math.max(0, Math.round(Number(parsed.amount) || 0));
+      const cat =
+        parsed.categoryKey && SCAN_CATEGORY_KEYS.includes(parsed.categoryKey as CategoryKey)
+          ? (parsed.categoryKey as CategoryKey)
+          : 'lainnya';
+      setRawText(text);
+      setMerchant(name);
+      setAmountDigits(amount > 0 ? String(amount) : '');
+      setCategory(cat);
+      setItemCount(Array.isArray(parsed.items) ? parsed.items.length : 0);
+      setPhase('done');
+      setStatus(
+        amount > 0
+          ? `Terbaca: ${name} · ${formatRupiah(amount)}. Periksa lalu pakai ke form.`
+          : `Teks terbaca, tapi nominal belum yakin. Isi nominal manual di bawah.`
+      );
+    } catch (error) {
+      if (seq !== runSeqRef.current) return;
+      const message =
+        error instanceof Error ? error.message : 'Gagal membaca struk. Coba foto lain.';
+      setPhase('error');
+      setErrorMsg(message);
+      setStatus('Scan belum berhasil.');
+    }
   };
 
+  const finalAmount = Number(amountDigits.replace(/\D/g, '')) || 0;
+  const canApply = phase === 'done' && finalAmount > 0;
   const frameAccent = isLight ? '#0284c7' : '#bfcea6';
+  const isScanning = phase === 'scanning';
+
+  const handleApply = () => {
+    if (!canApply) return;
+    const finalName = merchant.trim() || 'Struk Belanja';
+    const noteParts = ['Scan struk (OCR perangkat)'];
+    if (itemCount > 0) noteParts.push(`${itemCount} item`);
+    onApply({
+      type: 'expense',
+      amount: finalAmount,
+      name: finalName,
+      category,
+      note: noteParts.join(' · '),
+      banner: `Terisi dari scan struk: ${finalName} — ${formatRupiah(finalAmount)}. Periksa lalu simpan.`,
+    });
+  };
+
+  const handleManualFallback = () => {
+    onApply({
+      type: 'expense',
+      amount: 0,
+      name: '',
+      category: 'lainnya',
+      note: 'Scan struk belum terbaca — diisi manual',
+      banner: 'Scan belum terbaca — lanjut isi transaksi manual.',
+    });
+  };
 
   return (
     <GlassSheet
@@ -946,8 +1211,7 @@ export function ReceiptScanSheet({
     >
       <div className="space-y-5 pt-1">
         {/* Corner-Bracket Viewfinder Frame */}
-        <div className="relative flex h-[212px] items-center justify-center overflow-hidden rounded-[26px] border border-white/15 bg-white/5 p-5">
-          {/* 4 Corner Brackets */}
+        <div className="relative flex h-[200px] items-center justify-center overflow-hidden rounded-[26px] border border-white/15 bg-white/5 p-5">
           <span
             aria-hidden="true"
             className="pointer-events-none absolute left-4 top-4 h-7 w-7 rounded-tl-xl border-l-2 border-t-2"
@@ -969,48 +1233,24 @@ export function ReceiptScanSheet({
             style={{ borderColor: frameAccent }}
           />
 
-          {/* Receipt Preview Card inside viewfinder */}
-          <div className="relative flex h-[136px] w-[166px] flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-white/8 p-4 shadow-sm">
+          <div className="relative flex h-[132px] w-[176px] flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-white/8 p-2">
             {previewUrl ? (
               <img
                 src={previewUrl}
-                alt="Pratinjau struk lokal"
-                className="h-full w-full rounded-lg object-cover opacity-85"
+                alt="Pratinjau foto struk"
+                className="h-full w-full rounded-xl object-contain"
               />
             ) : (
-              <div className="flex w-full flex-col items-center gap-2">
-                <div
-                  className={`h-1.5 w-[88%] rounded-full ${
-                    isLight ? 'bg-slate-900/20' : 'bg-white/25'
-                  }`}
-                />
-                <div
-                  className={`h-1.5 w-[72%] rounded-full ${
-                    isLight ? 'bg-slate-900/14' : 'bg-white/20'
-                  }`}
-                />
-                <div
-                  className={`h-1.5 w-[82%] rounded-full ${
-                    isLight ? 'bg-slate-900/20' : 'bg-white/25'
-                  }`}
-                />
-                <div
-                  className={`h-1.5 w-[56%] rounded-full ${
-                    isLight ? 'bg-slate-900/14' : 'bg-white/20'
-                  }`}
-                />
-                <p
-                  className="mt-2 font-display text-sm font-extrabold tabular-nums"
-                  style={{ color: isLight ? '#0f172a' : '#dbe6c8' }}
-                >
-                  Rp 47.300
+              <div className="flex flex-col items-center gap-2 text-center">
+                <Camera className="h-6 w-6" style={{ color: frameAccent }} />
+                <p className="text-[11px] font-medium text-white/70">
+                  Foto struk akan dibaca di HP ini
                 </p>
               </div>
             )}
           </div>
 
-          {/* Animated Laser Scan Beam */}
-          {phase === 'scanning' && (
+          {isScanning && (
             <div
               aria-hidden="true"
               className="zh-scan-line pointer-events-none absolute inset-x-8 h-[2px] rounded-full"
@@ -1022,84 +1262,230 @@ export function ReceiptScanSheet({
           )}
         </div>
 
-        {/* Live Status & Controls */}
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="flex items-center justify-center gap-2.5 text-sm font-medium text-white/90">
-            {phase === 'scanning' ? (
+        {/* Status */}
+        <div className="flex flex-col items-center gap-2.5 text-center">
+          <div className="flex items-center justify-center gap-2.5 text-xs font-medium text-white/85">
+            {isScanning ? (
               <span
                 aria-hidden="true"
-                className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/20"
+                className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-white/20"
                 style={{ borderTopColor: frameAccent }}
               />
-            ) : (
+            ) : phase === 'done' ? (
               <Check className="h-4 w-4 shrink-0" style={{ color: frameAccent }} />
-            )}
-            <span>
-              {phase === 'scanning'
-                ? 'Membaca struk di perangkat...'
-                : 'Terbaca: Indomaret Sudirman · Rp 47.300'}
-            </span>
-          </div>
-
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*"
-            onChange={handlePickFile}
-            className="hidden"
-          />
-
-          <div className="flex w-full items-center gap-2">
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Foto Lokal
-            </button>
-            {phase === 'done' ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onApply({
-                    type: 'expense',
-                    amount: 47_300,
-                    name: 'Indomaret Sudirman',
-                    category: 'makan',
-                    note: 'OCR ML Kit lokal · 3 item terdeteksi',
-                    banner: 'Scan Struk selesai — periksa lalu simpan.',
-                  })
-                }
-                className="inline-flex min-h-[44px] flex-[1.5] items-center justify-center gap-1.5 rounded-2xl text-xs font-bold text-slate-950 hover:brightness-105"
-                style={{ backgroundColor: isLight ? 'var(--zh-accent, #7DD3FC)' : '#bfcea6' }}
-              >
-                <Check className="h-4 w-4" />
-                Pakai ke Form
-              </button>
+            ) : phase === 'error' ? (
+              <X className="h-4 w-4 shrink-0 text-rose-300" />
             ) : (
+              <Camera className="h-4 w-4 shrink-0" style={{ color: frameAccent }} />
+            )}
+            <span>{status}</span>
+          </div>
+          {errorMsg && (
+            <p className="w-full rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-rose-100">
+              {errorMsg}
+            </p>
+          )}
+        </div>
+
+        {/* Hidden file inputs: camera capture + gallery */}
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={handlePickFile}
+          className="hidden"
+        />
+        <input
+          ref={galleryRef}
+          type="file"
+          accept="image/*"
+          onChange={handlePickFile}
+          className="hidden"
+        />
+
+        {phase === 'done' && (
+          <div className="space-y-3 rounded-2xl border border-white/15 bg-white/6 p-3.5 text-left">
+            <div>
+              <label
+                htmlFor="zh-scan-merchant"
+                className="mb-1 block text-[11px] font-medium text-white/65"
+              >
+                Nama toko / merchant
+              </label>
+              <input
+                id="zh-scan-merchant"
+                type="text"
+                value={merchant}
+                onChange={(e) => setMerchant(e.target.value)}
+                placeholder="Struk Belanja"
+                className="w-full rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-sm text-white placeholder:text-white/35 focus:border-sky-300/60 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="zh-scan-amount"
+                  className="mb-1 block text-[11px] font-medium text-white/65"
+                >
+                  Nominal (Rp)
+                </label>
+                <input
+                  id="zh-scan-amount"
+                  type="text"
+                  inputMode="numeric"
+                  value={amountDigits ? formatGroupedDigits(amountDigits) : ''}
+                  onChange={(e) => setAmountDigits(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                  placeholder="0"
+                  className="w-full rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-sm font-semibold tabular-nums text-white placeholder:text-white/35 focus:border-sky-300/60 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="zh-scan-category"
+                  className="mb-1 block text-[11px] font-medium text-white/65"
+                >
+                  Kategori
+                </label>
+                <select
+                  id="zh-scan-category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as CategoryKey)}
+                  className="w-full rounded-xl border border-white/15 bg-slate-900/80 px-3 py-2 text-sm text-white focus:border-sky-300/60 focus:outline-none"
+                >
+                  {SCAN_CATEGORY_KEYS.map((key) => (
+                    <option key={key} value={key}>
+                      {CATEGORY_META[key].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {itemCount > 0 && (
+              <p className="text-[11px] text-white/55">{itemCount} item terdeteksi di struk.</p>
+            )}
+            {rawText && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowRawText((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-200/90 hover:text-sky-100"
+                >
+                  {showRawText ? 'Sembunyikan teks OCR' : 'Lihat teks OCR'}
+                </button>
+                {showRawText && (
+                  <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap rounded-xl border border-white/10 bg-black/20 p-2 text-[10.5px] leading-relaxed text-white/70">
+                    {rawText}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Controls */}
+        {phase === 'done' ? (
+          <div className="space-y-2">
+            <div className="flex w-full items-center gap-2">
               <button
                 type="button"
-                onClick={() => setScanId((n) => n + 1)}
+                onClick={() => cameraRef.current?.click()}
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Kamera
+              </button>
+              <button
+                type="button"
+                onClick={() => galleryRef.current?.click()}
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Galeri
+              </button>
+            </div>
+            <div className="flex w-full items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPhase('idle');
+                  setPreviewUrl(null);
+                  setStatus('Ambil foto struk atau pilih dari galeri.');
+                  setErrorMsg(null);
+                }}
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Ulangi
               </button>
-            )}
+              <button
+                type="button"
+                disabled={!canApply}
+                onClick={handleApply}
+                className="inline-flex min-h-[44px] flex-[1.5] items-center justify-center gap-1.5 rounded-2xl text-xs font-bold text-slate-950 hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
+                style={{ backgroundColor: isLight ? 'var(--zh-accent, #7DD3FC)' : '#bfcea6' }}
+              >
+                <Check className="h-4 w-4" />
+                Pakai ke Form
+              </button>
+            </div>
           </div>
-        </div>
+        ) : isScanning ? (
+          <button
+            type="button"
+            disabled
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white/60"
+          >
+            <span
+              aria-hidden="true"
+              className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/20"
+              style={{ borderTopColor: frameAccent }}
+            />
+            Membaca struk...
+          </button>
+        ) : (
+          <div className="flex w-full items-center gap-2">
+            <button
+              type="button"
+              onClick={() => cameraRef.current?.click()}
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/8 text-xs font-semibold text-white hover:bg-white/16"
+            >
+              <Camera className="h-4 w-4" />
+              Ambil Foto
+            </button>
+            <button
+              type="button"
+              onClick={() => galleryRef.current?.click()}
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold text-slate-950 hover:brightness-105"
+              style={{ backgroundColor: isLight ? 'var(--zh-accent, #7DD3FC)' : '#bfcea6' }}
+            >
+              <Upload className="h-4 w-4" />
+              Galeri
+            </button>
+          </div>
+        )}
+
+        {phase === 'error' && (
+          <button
+            type="button"
+            onClick={handleManualFallback}
+            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/6 text-[11.5px] font-semibold text-white/80 hover:bg-white/12"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Ketik Manual di Form
+          </button>
+        )}
 
         {/* Bottom Privacy Info Box */}
-        <div className="flex items-start gap-3 rounded-2xl border border-white/15 bg-white/6 p-4 text-xs leading-relaxed text-white/75">
+        <div className="flex items-start gap-3 rounded-2xl border border-white/15 bg-white/6 p-3.5 text-[11px] leading-relaxed text-white/70">
           <ShieldCheck
             className="mt-0.5 h-4 w-4 shrink-0"
             style={{ color: isLight ? '#0369a1' : '#bfcea6' }}
           />
           <p>
             <strong className="font-semibold text-white">Tanpa unggah foto.</strong> Teks struk
-            dibaca lokal dengan ML Kit (fallback Tesseract), lalu hasilnya masuk ke form untuk kamu
-            periksa.
+            dibaca lokal dengan ML Kit di HP, lalu merchant, nominal, dan kategori masuk ke form
+            untuk kamu periksa.
           </p>
         </div>
       </div>

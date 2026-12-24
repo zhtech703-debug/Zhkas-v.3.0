@@ -1,0 +1,10 @@
+{
+  "name": "mlkit-ocr",
+  "version": "1.0.0",
+  "description": "On-device ML Kit Latin text recognition for ZhKas receipt scanning (offline, no photo upload).",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}
