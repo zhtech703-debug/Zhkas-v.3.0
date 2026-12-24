@@ -23,6 +23,7 @@ import {
   UserProfile,
 } from '../../data/zhkasData';
 import { formatRupiah } from '../../lib/format';
+import { hashPin, validatePinFormat, verifyPin } from '../../lib/pinHash';
 import {
   ANDROID_TIERS,
   AndroidTier,
@@ -138,6 +139,69 @@ export function SettingsView({
   onChangeBackdrop,
 }: SettingsViewProps) {
   const [showAdvancedGlass, setShowAdvancedGlass] = useState(false);
+  const [pinPanel, setPinPanel] = useState<null | 'enable' | 'disable'>(null);
+  const [pinValue, setPinValue] = useState('');
+  const [pinConfirm, setPinConfirm] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const isLight = themeMode === 'light';
+
+  const resetPinPanel = () => {
+    setPinPanel(null);
+    setPinValue('');
+    setPinConfirm('');
+    setPinError(null);
+    setPinBusy(false);
+  };
+
+  const handleAppLockCheckbox = () => {
+    setPinValue('');
+    setPinConfirm('');
+    setPinError(null);
+    setPinBusy(false);
+    setPinPanel((prev) => (prev ? null : settings.appLock ? 'disable' : 'enable'));
+  };
+
+  const submitEnablePin = async () => {
+    const formatError = validatePinFormat(pinValue);
+    if (formatError) {
+      setPinError(formatError);
+      return;
+    }
+    if (pinValue !== pinConfirm) {
+      setPinError('Konfirmasi PIN belum sama.');
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const hash = await hashPin(pinValue);
+      onUpdateSettings({ appLock: true, appLockPinHash: hash });
+      resetPinPanel();
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const submitDisablePin = async () => {
+    const formatError = validatePinFormat(pinValue);
+    if (formatError) {
+      setPinError(formatError);
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const ok = await verifyPin(pinValue, settings.appLockPinHash);
+      if (!ok) {
+        setPinError('PIN salah. Kunci belum dimatikan.');
+        return;
+      }
+      onUpdateSettings({ appLock: false, appLockPinHash: '' });
+      resetPinPanel();
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   const update = <K extends keyof GlassConfig>(k: K, v: GlassConfig[K]) => {
     onChangeConfig({ ...config, [k]: v });
@@ -533,12 +597,102 @@ export function SettingsView({
         </div>
 
         <div className="divide-y divide-white/10 text-xs">
+          <div className="py-2.5">
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="text-white/85">
+                Kunci aplikasi dengan PIN
+                <span className="mt-0.5 block text-[10px] leading-relaxed text-white/55">
+                  Minta PIN 4–6 digit setiap kali aplikasi dibuka.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.appLock}
+                onChange={handleAppLockCheckbox}
+                aria-expanded={pinPanel !== null}
+                className="h-4 w-4 shrink-0 rounded accent-white"
+              />
+            </label>
+
+            {pinPanel && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void (pinPanel === 'enable' ? submitEnablePin() : submitDisablePin());
+                }}
+                noValidate
+                className="mt-2.5 rounded-2xl border border-white/15 bg-white/8 p-3"
+              >
+                <p className="mb-2 text-[11px] font-semibold text-white/90">
+                  {pinPanel === 'enable'
+                    ? 'Atur PIN kunci aplikasi'
+                    : 'Masukkan PIN saat ini untuk mematikan kunci'}
+                </p>
+                <div className={pinPanel === 'enable' ? 'grid grid-cols-2 gap-2' : ''}>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={6}
+                    value={pinValue}
+                    onChange={(e) => {
+                      setPinValue(e.target.value.replace(/[^\d]/g, '').slice(0, 6));
+                      if (pinError) setPinError(null);
+                    }}
+                    placeholder={pinPanel === 'enable' ? 'PIN 4–6 digit' : 'PIN saat ini'}
+                    aria-label={pinPanel === 'enable' ? 'PIN baru' : 'PIN saat ini'}
+                    className="w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
+                  />
+                  {pinPanel === 'enable' && (
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={6}
+                      value={pinConfirm}
+                      onChange={(e) => {
+                        setPinConfirm(e.target.value.replace(/[^\d]/g, '').slice(0, 6));
+                        if (pinError) setPinError(null);
+                      }}
+                      placeholder="Ulangi PIN"
+                      aria-label="Ulangi PIN baru"
+                      className="w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
+                    />
+                  )}
+                </div>
+                {pinError && (
+                  <p
+                    role="alert"
+                    className="mt-2 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200"
+                  >
+                    {pinError}
+                  </p>
+                )}
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    type="submit"
+                    disabled={pinBusy}
+                    className="inline-flex min-h-[36px] flex-1 items-center justify-center rounded-xl bg-white/90 px-3 text-[11px] font-bold text-slate-900 transition hover:bg-white disabled:opacity-60"
+                  >
+                    {pinBusy
+                      ? 'Memproses...'
+                      : pinPanel === 'enable'
+                        ? 'Aktifkan Kunci'
+                        : 'Matikan Kunci'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetPinPanel}
+                    className="inline-flex min-h-[36px] flex-1 items-center justify-center rounded-xl border border-white/20 bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
           {[
-            {
-              label: 'Kunci aplikasi dengan biometrik / PIN',
-              checked: settings.appLock,
-              onChange: (v: boolean) => onUpdateSettings({ appLock: v }),
-            },
             {
               label: 'Sembunyikan nominal saat baru dibuka',
               checked: settings.hideOnOpen,
@@ -611,13 +765,62 @@ export function SettingsView({
           </button>
           <button
             type="button"
-            onClick={onResetAllData}
+            onClick={() => setConfirmReset(true)}
             className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/15 px-4 py-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Hapus Semua Data
           </button>
         </div>
+
+        {confirmReset && (
+          <div
+            role="alertdialog"
+            aria-label="Konfirmasi hapus semua data"
+            className={`mt-4 rounded-2xl border p-3.5 ${
+              isLight
+                ? 'border-rose-500/40 bg-rose-50/95'
+                : 'border-rose-400/35 bg-rose-500/12'
+            }`}
+          >
+            <p className={`text-xs font-semibold ${isLight ? 'text-rose-900' : 'text-rose-100'}`}>
+              Hapus semua data ZhKas?
+            </p>
+            <p
+              className={`mt-1 text-[11px] leading-relaxed ${
+                isLight ? 'text-rose-800' : 'text-rose-100/80'
+              }`}
+            >
+              Rekening, transaksi, budget, pinjaman, langganan, pintasan, profil, dan
+              pengaturan akan dikembalikan ke kondisi awal. Tindakan ini tidak dapat
+              dibatalkan.
+            </p>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className={`inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border px-3 text-xs font-semibold ${
+                  isLight
+                    ? 'border-slate-900/15 bg-slate-900/5 text-slate-800 hover:bg-slate-900/10'
+                    : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmReset(false);
+                  onResetAllData();
+                }}
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl px-3 text-xs font-bold hover:brightness-110"
+                style={{ backgroundColor: '#e11d48', color: '#ffffff' }}
+              >
+                Ya, Hapus Semua
+              </button>
+            </div>
+          </div>
+        )}
       </LiquidGlassSurface>
     </div>
   );

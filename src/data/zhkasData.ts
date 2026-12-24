@@ -138,6 +138,8 @@ export interface UserProfile {
 
 export interface AppSettings {
   appLock: boolean;
+  /** SHA-256 hash PIN kunci aplikasi (kosong bila kunci belum diatur). */
+  appLockPinHash: string;
   hideOnOpen: boolean;
   autoSync: boolean;
   payday: number;
@@ -285,6 +287,7 @@ export const DEFAULT_PROFILE: UserProfile = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   appLock: false,
+  appLockPinHash: '',
   hideOnOpen: false,
   autoSync: false,
   payday: 25,

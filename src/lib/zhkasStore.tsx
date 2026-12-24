@@ -58,6 +58,12 @@ function loadState(): PersistedState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (Array.isArray(parsed.transactions) && parsed.budgets && parsed.profile) {
+        const settings: AppSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
+        // State lama bisa menyimpan appLock tanpa PIN (toggle lama tidak berfungsi).
+        // Jangan kunci pengguna tanpa PIN yang valid.
+        if (settings.appLock && !settings.appLockPinHash) {
+          settings.appLock = false;
+        }
         return {
           accounts:
             Array.isArray(parsed.accounts) && parsed.accounts.length > 0
@@ -71,8 +77,9 @@ function loadState(): PersistedState {
           blockedOtp: typeof parsed.blockedOtp === 'number' ? parsed.blockedOtp : 0,
           budgets: { ...DEFAULT_BUDGETS, ...parsed.budgets },
           profile: { ...DEFAULT_PROFILE, ...parsed.profile },
-          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
-          hideBalance: Boolean(parsed.hideBalance),
+          settings,
+          // "Sembunyikan nominal saat baru dibuka" berlaku di setiap sesi baru.
+          hideBalance: settings.hideOnOpen ? true : Boolean(parsed.hideBalance),
         };
       }
     }

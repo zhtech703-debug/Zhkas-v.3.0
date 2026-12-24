@@ -192,7 +192,9 @@ export async function parseSpreadsheetFile(
   const sheet = workbook.Sheets[sheetName];
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
   if (rows.length === 0) {
-    throw new Error('Sheet pertama kosong — pastikan baris header dan data terisi.');
+    throw new Error(
+      'Sheet pertama kosong atau file tidak dapat dibaca — pastikan file Excel/CSV valid, baris header, dan data terisi.'
+    );
   }
 
   const headers = Object.keys(rows[0]);

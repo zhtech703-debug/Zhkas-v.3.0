@@ -13,6 +13,7 @@ import {
   NavStatsIcon,
 } from './components/TactileTabIcons';
 import { AccountView } from './components/zhkas/AccountView';
+import { AppLockScreen } from './components/AppLockScreen';
 import { DebtsView } from './components/zhkas/DebtsView';
 import { OverviewView } from './components/zhkas/OverviewView';
 import { RecapView } from './components/zhkas/RecapView';
@@ -112,6 +113,10 @@ export default function App() {
   const store = useZhKasStore();
   const [activeTab, setActiveTab] = useState<ZhKasTab>('home');
   const [accountFilter, setAccountFilter] = useState<string | null>(null);
+  // Kunci aplikasi hanya diminta sekali per sesi saat aplikasi dibuka.
+  const [appUnlocked, setAppUnlocked] = useState(
+    () => !(store.settings.appLock && store.settings.appLockPinHash)
+  );
 
   const [initialPrefs] = useState<StoredPrefs>(() => loadPrefs());
   const [glassConfig, setGlassConfig] = useState<GlassConfig>(initialPrefs.config);
@@ -274,6 +279,15 @@ export default function App() {
 
   const isFolded = foldMode === 'folded';
   const isUnfolded = foldMode === 'unfolded';
+
+  if (!appUnlocked && store.settings.appLock && store.settings.appLockPinHash) {
+    return (
+      <AppLockScreen
+        pinHash={store.settings.appLockPinHash}
+        onUnlock={() => setAppUnlocked(true)}
+      />
+    );
+  }
 
   const containerMaxClass = isFolded
     ? 'max-w-[400px]'

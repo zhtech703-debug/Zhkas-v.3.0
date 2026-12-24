@@ -722,6 +722,13 @@ export function VoiceCaptureSheet({
     const session = ++sessionRef.current;
     let disposed = false;
     let lastText = '';
+    let webWatchdog: number | null = null;
+    const clearWebWatchdog = () => {
+      if (webWatchdog !== null) {
+        window.clearTimeout(webWatchdog);
+        webWatchdog = null;
+      }
+    };
 
     setPhase('listening');
     setTranscript('');
@@ -729,6 +736,7 @@ export function VoiceCaptureSheet({
 
     const fail = (message: string) => {
       if (disposed || session !== sessionRef.current) return;
+      clearWebWatchdog();
       setPhase('error');
       setErrorMsg(message);
     };
@@ -761,10 +769,12 @@ export function VoiceCaptureSheet({
           const text = (finalText || interimText).trim();
           if (text) {
             lastText = finalText.trim() || text;
+            clearWebWatchdog();
             setTranscript(text);
           }
         };
         rec.onerror = (event) => {
+          clearWebWatchdog();
           const code = String(event?.error || '');
           if (code === 'no-speech') {
             fail('Suara tidak terdengar. Coba bicara lebih dekat lalu ulangi, atau ketik manual.');
@@ -777,6 +787,7 @@ export function VoiceCaptureSheet({
           }
         };
         rec.onend = () => {
+          clearWebWatchdog();
           if (disposed || session !== sessionRef.current) return;
           webRecRef.current = null;
           if (lastText.trim()) {
@@ -787,6 +798,28 @@ export function VoiceCaptureSheet({
             setErrorMsg('Tidak ada suara yang dikenali. Coba lagi atau ketik transaksi manual.');
           }
         };
+        // Pengaman bila browser/WebView tidak pernah memicu onerror/onend
+        // (mis. izin mikrofon menggantung): jangan biarkan status "Mendengarkan..." selamanya.
+        webWatchdog = window.setTimeout(() => {
+          webWatchdog = null;
+          if (disposed || session !== sessionRef.current || lastText.trim()) return;
+          const stuck = webRecRef.current;
+          webRecRef.current = null;
+          if (stuck) {
+            try {
+              stuck.onresult = null;
+              stuck.onerror = null;
+              stuck.onend = null;
+              if (stuck.abort) stuck.abort();
+              else stuck.stop();
+            } catch {
+              // Abaikan kegagalan menghentikan recognizer yang macet
+            }
+          }
+          fail(
+            'Waktu mendengarkan habis dan tidak ada suara yang dikenali. Coba rekam ulang atau ketik transaksi manual.'
+          );
+        }, 12000);
         rec.start();
       } catch {
         fail('Gagal memulai pengenalan suara. Coba lagi atau ketik manual.');
@@ -822,6 +855,7 @@ export function VoiceCaptureSheet({
 
     return () => {
       disposed = true;
+      clearWebWatchdog();
       const rec = webRecRef.current;
       webRecRef.current = null;
       if (rec) {
@@ -1614,6 +1648,7 @@ interface DebtSheetProps {
 }
 
 export function DebtSheet({ editDebt, config, tier, onClose, onSave }: DebtSheetProps) {
+  const isLight = useThemeMode() === 'light';
   const [direction, setDirection] = useState<DebtDirection>(
     editDebt?.direction ?? 'piutang'
   );
@@ -1623,12 +1658,20 @@ export function DebtSheet({ editDebt, config, tier, onClose, onSave }: DebtSheet
     editDebt?.dueDate ?? toDateInputValue(new Date(Date.now() + 7 * 86_400_000))
   );
   const [note, setNote] = useState(editDebt?.note ?? '');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(amountRaw.replace(/[^\d]/g, ''));
-    if (!amt || !person.trim()) return;
-    onSave({ person, direction, amount: amt, dueDate, note }, editDebt?.id);
+    if (!person.trim()) {
+      setErrorMsg('Nama orang / pihak wajib diisi.');
+      return;
+    }
+    if (!amt) {
+      setErrorMsg('Nominal total harus lebih dari Rp0.');
+      return;
+    }
+    onSave({ person: person.trim(), direction, amount: amt, dueDate, note }, editDebt?.id);
     onClose();
   };
 
@@ -1639,7 +1682,7 @@ export function DebtSheet({ editDebt, config, tier, onClose, onSave }: DebtSheet
       tier={tier}
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
+      <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
         <div className="grid grid-cols-2 rounded-full border border-white/20 bg-white/10 p-1">
           <button
             type="button"
@@ -1667,7 +1710,10 @@ export function DebtSheet({ editDebt, config, tier, onClose, onSave }: DebtSheet
             type="text"
             required
             value={person}
-            onChange={(e) => setPerson(e.target.value)}
+            onChange={(e) => {
+              setPerson(e.target.value);
+              if (errorMsg) setErrorMsg(null);
+            }}
             placeholder="Contoh: Bima Pratama"
             className="w-full rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm text-white placeholder-white/45 focus:border-sky-300 focus:outline-none"
           />
@@ -1680,7 +1726,10 @@ export function DebtSheet({ editDebt, config, tier, onClose, onSave }: DebtSheet
             inputMode="numeric"
             required
             value={amountRaw}
-            onChange={(e) => setAmountRaw(e.target.value.replace(/[^\d]/g, ''))}
+            onChange={(e) => {
+              setAmountRaw(e.target.value.replace(/[^\d]/g, ''));
+              if (errorMsg) setErrorMsg(null);
+            }}
             placeholder="Contoh: 250000"
             className="w-full rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 font-display text-lg font-bold text-white tabular-nums placeholder-white/40 focus:border-sky-300 focus:outline-none"
           />
@@ -1707,6 +1756,19 @@ export function DebtSheet({ editDebt, config, tier, onClose, onSave }: DebtSheet
             />
           </div>
         </div>
+
+        {errorMsg && (
+          <p
+            role="alert"
+            className={`rounded-xl border px-3 py-2 text-[11px] font-medium ${
+              isLight
+                ? 'border-rose-500/40 bg-rose-50/95 text-rose-800'
+                : 'border-rose-400/30 bg-rose-500/15 text-rose-200'
+            }`}
+          >
+            {errorMsg}
+          </p>
+        )}
 
         <button
           type="submit"
@@ -1738,15 +1800,24 @@ export function DebtPaymentSheet({
   onClose,
   onPay,
 }: DebtPaymentSheetProps) {
+  const isLight = useThemeMode() === 'light';
   const remaining = Math.max(0, debt.amount - debt.paidAmount);
   const [amountRaw, setAmountRaw] = useState(String(remaining));
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? 'bca');
   const [syncCash, setSyncCash] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = Math.min(remaining, Number(amountRaw.replace(/[^\d]/g, '')));
-    if (!amt) return;
+    const amt = Number(amountRaw.replace(/[^\d]/g, ''));
+    if (!amt) {
+      setErrorMsg('Nominal pembayaran harus lebih dari Rp0.');
+      return;
+    }
+    if (amt > remaining) {
+      setErrorMsg(`Nominal melebihi sisa pinjaman (${formatRupiah(remaining)}).`);
+      return;
+    }
     onPay(debt.id, amt, syncCash, accountId);
     onClose();
   };
@@ -1759,27 +1830,36 @@ export function DebtPaymentSheet({
       tier={tier}
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
+      <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
         <div>
           <label className="mb-1 block text-xs text-white/75">Nominal pembayaran</label>
           <input
             type="text"
             inputMode="numeric"
             value={amountRaw}
-            onChange={(e) => setAmountRaw(e.target.value.replace(/[^\d]/g, ''))}
+            onChange={(e) => {
+              setAmountRaw(e.target.value.replace(/[^\d]/g, ''));
+              if (errorMsg) setErrorMsg(null);
+            }}
             className="w-full rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 font-display text-lg font-bold text-white tabular-nums focus:border-sky-300 focus:outline-none"
           />
           <div className="mt-1.5 flex gap-2">
             <button
               type="button"
-              onClick={() => setAmountRaw(String(Math.round(remaining / 2)))}
+              onClick={() => {
+                setAmountRaw(String(Math.round(remaining / 2)));
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] text-white/80 hover:bg-white/16"
             >
               50% ({formatRupiahCompact(Math.round(remaining / 2))})
             </button>
             <button
               type="button"
-              onClick={() => setAmountRaw(String(remaining))}
+              onClick={() => {
+                setAmountRaw(String(remaining));
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] text-white/80 hover:bg-white/16"
             >
               Lunas penuh
@@ -1811,6 +1891,19 @@ export function DebtPaymentSheet({
           />
           <span>Otomatis buat transaksi kas terkait</span>
         </label>
+
+        {errorMsg && (
+          <p
+            role="alert"
+            className={`rounded-xl border px-3 py-2 text-[11px] font-medium ${
+              isLight
+                ? 'border-rose-500/40 bg-rose-50/95 text-rose-800'
+                : 'border-rose-400/30 bg-rose-500/15 text-rose-200'
+            }`}
+          >
+            {errorMsg}
+          </p>
+        )}
 
         <button
           type="submit"
@@ -2064,23 +2157,39 @@ export function SubscriptionsSheet({
   onToggle: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
+  const isLight = useThemeMode() === 'light';
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
   const [day, setDay] = useState('1');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(amount.replace(/[^\d]/g, ''));
-    if (!name.trim() || !num) return;
+    const dayNum = Number(day);
+    if (!name.trim()) {
+      setErrorMsg('Nama layanan wajib diisi.');
+      return;
+    }
+    if (!num) {
+      setErrorMsg('Nominal harus lebih dari Rp0.');
+      return;
+    }
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) {
+      setErrorMsg('Tanggal jatuh tempo harus antara 1 dan 31.');
+      return;
+    }
+    setErrorMsg(null);
     onAdd({
       name: name.trim(),
       amount: num,
-      dayOfMonth: Math.max(1, Math.min(31, Number(day) || 1)),
+      dayOfMonth: dayNum,
       accountId: accounts[0]?.id ?? 'bca',
       active: true,
     });
     setName('');
     setAmount('');
+    setDay('1');
   };
 
   return (
@@ -2128,13 +2237,16 @@ export function SubscriptionsSheet({
           ))}
         </div>
 
-        <form onSubmit={handleAdd} className="space-y-2 border-t border-white/15 pt-3">
+        <form onSubmit={handleAdd} noValidate className="space-y-2 border-t border-white/15 pt-3">
           <div className="grid grid-cols-12 gap-2">
             <input
               type="text"
               placeholder="Nama layanan"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="col-span-5 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
             />
             <input
@@ -2142,18 +2254,37 @@ export function SubscriptionsSheet({
               inputMode="numeric"
               placeholder="Nominal"
               value={amount}
-              onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ''))}
+              onChange={(e) => {
+                setAmount(e.target.value.replace(/[^\d]/g, ''));
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="col-span-4 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white tabular-nums placeholder-white/45 focus:outline-none"
             />
             <input
               type="number"
               min={1}
               max={31}
+              aria-label="Tanggal jatuh tempo (1–31)"
               value={day}
-              onChange={(e) => setDay(e.target.value)}
+              onChange={(e) => {
+                setDay(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="col-span-3 rounded-xl border border-white/20 bg-white/10 px-2 py-2 text-center text-xs text-white tabular-nums focus:outline-none"
             />
           </div>
+          {errorMsg && (
+            <p
+              role="alert"
+              className={`rounded-xl border px-3 py-2 text-[11px] font-medium ${
+                isLight
+                  ? 'border-rose-500/40 bg-rose-50/95 text-rose-800'
+                  : 'border-rose-400/30 bg-rose-500/15 text-rose-200'
+              }`}
+            >
+              {errorMsg}
+            </p>
+          )}
           <button
             type="submit"
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
@@ -2186,14 +2317,24 @@ export function TemplatesSheet({
   onAdd: (t: Omit<PosTemplate, 'id'>) => void;
   onDelete: (id: string) => void;
 }) {
+  const isLight = useThemeMode() === 'light';
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<PosTemplate['category']>('makan');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(amount.replace(/[^\d]/g, ''));
-    if (!name.trim() || !num) return;
+    if (!name.trim()) {
+      setErrorMsg('Nama template wajib diisi.');
+      return;
+    }
+    if (!num) {
+      setErrorMsg('Nominal harus lebih dari Rp0.');
+      return;
+    }
+    setErrorMsg(null);
     onAdd({
       name: name.trim(),
       amount: num,
@@ -2234,13 +2375,16 @@ export function TemplatesSheet({
           ))}
         </div>
 
-        <form onSubmit={handleAdd} className="space-y-2 border-t border-white/15 pt-3">
+        <form onSubmit={handleAdd} noValidate className="space-y-2 border-t border-white/15 pt-3">
           <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
               placeholder="Nama template"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
             />
             <input
@@ -2248,7 +2392,10 @@ export function TemplatesSheet({
               inputMode="numeric"
               placeholder="Nominal"
               value={amount}
-              onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ''))}
+              onChange={(e) => {
+                setAmount(e.target.value.replace(/[^\d]/g, ''));
+                if (errorMsg) setErrorMsg(null);
+              }}
               className="rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white tabular-nums placeholder-white/45 focus:outline-none"
             />
           </div>
@@ -2263,6 +2410,18 @@ export function TemplatesSheet({
               </option>
             ))}
           </select>
+          {errorMsg && (
+            <p
+              role="alert"
+              className={`rounded-xl border px-3 py-2 text-[11px] font-medium ${
+                isLight
+                  ? 'border-rose-500/40 bg-rose-50/95 text-rose-800'
+                  : 'border-rose-400/30 bg-rose-500/15 text-rose-200'
+              }`}
+            >
+              {errorMsg}
+            </p>
+          )}
           <button
             type="submit"
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
@@ -2669,6 +2828,9 @@ export function DataExportSheet({
   onExportJson: () => void;
   onResetAllData: () => void;
 }) {
+  const isLight = useThemeMode() === 'light';
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
   return (
     <GlassSheet
       title="Data, Impor & Ekspor"
@@ -2739,18 +2901,68 @@ export function DataExportSheet({
 
         <button
           type="button"
-          onClick={() => {
-            onResetAllData();
-            onClose();
-          }}
+          onClick={() => setConfirmingReset(true)}
+          aria-expanded={confirmingReset}
           className="flex w-full items-center gap-3 rounded-2xl border border-rose-400/30 bg-rose-500/15 p-3.5 text-left text-xs hover:bg-rose-500/25"
         >
           <RotateCcw className="h-4 w-4 text-rose-200" />
           <div>
             <p className="font-semibold text-rose-100">Hapus Semua Data</p>
-            <p className="text-[11px] text-rose-200/75">Kosongkan transaksi, pinjaman, langganan & pintasan lokal</p>
+            <p className="text-[11px] text-rose-200/75">
+              Kembalikan semua data &amp; pengaturan ke kondisi awal
+            </p>
           </div>
         </button>
+
+        {confirmingReset && (
+          <div
+            role="alertdialog"
+            aria-label="Konfirmasi hapus semua data"
+            className={`rounded-2xl border p-3.5 text-xs ${
+              isLight
+                ? 'border-rose-500/40 bg-rose-50/95'
+                : 'border-rose-400/35 bg-rose-500/12'
+            }`}
+          >
+            <p className={`font-semibold ${isLight ? 'text-rose-900' : 'text-rose-100'}`}>
+              Hapus semua data ZhKas?
+            </p>
+            <p
+              className={`mt-1 text-[11px] leading-relaxed ${
+                isLight ? 'text-rose-800' : 'text-rose-100/80'
+              }`}
+            >
+              Rekening, transaksi, budget, pinjaman, langganan, pintasan, profil, dan
+              pengaturan akan dikembalikan ke kondisi awal. Ekspor backup terlebih dahulu
+              bila data masih dibutuhkan. Tindakan ini tidak dapat dibatalkan.
+            </p>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmingReset(false)}
+                className={`inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border px-3 text-xs font-semibold ${
+                  isLight
+                    ? 'border-slate-900/15 bg-slate-900/5 text-slate-800 hover:bg-slate-900/10'
+                    : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingReset(false);
+                  onResetAllData();
+                  onClose();
+                }}
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl px-3 text-xs font-bold hover:brightness-110"
+                style={{ backgroundColor: '#e11d48', color: '#ffffff' }}
+              >
+                Ya, Hapus Semua
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </GlassSheet>
   );
