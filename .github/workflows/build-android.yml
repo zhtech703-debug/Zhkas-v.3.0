@@ -96,12 +96,20 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -o pipefail
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "Keystore secrets not configured; skipping signed release build."
             exit 0
           fi
+          echo "All 4 keystore secrets are configured"
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zhkas-release.jks"
+          if [ ! -f "$RUNNER_TEMP/zhkas-release.jks" ] || [ ! -s "$RUNNER_TEMP/zhkas-release.jks" ]; then
+            echo "::error::Keystore file not created or empty"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Keystore file created successfully"
           ./gradlew assembleRelease bundleRelease --no-daemon \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/zhkas-release.jks" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
