@@ -214,7 +214,14 @@ public class SpeechInputPlugin extends Plugin implements RecognitionListener {
     public void onBufferReceived(byte[] buffer) {}
 
     @Override
-    public void onEndOfSpeech() {}
+    public void onEndOfSpeech() {
+        if (!finished && pendingCall != null) {
+            finishWithError(
+                "Tidak ada suara yang dikenali. Coba lagi atau ketik manual.",
+                "NO_SPEECH"
+            );
+        }
+    }
 
     @Override
     public void onPartialResults(Bundle partialResults) {
@@ -273,16 +280,6 @@ public class SpeechInputPlugin extends Plugin implements RecognitionListener {
         } else {
             finishWithError(
                 "Suara tidak terdengar. Coba lagi atau ketik manual.",
-                "NO_SPEECH"
-            );
-        }
-    }
-
-    @Override
-    public void onEnd() {
-        if (!finished && pendingCall != null) {
-            finishWithError(
-                "Tidak ada suara yang dikenali. Coba lagi atau ketik manual.",
                 "NO_SPEECH"
             );
         }
