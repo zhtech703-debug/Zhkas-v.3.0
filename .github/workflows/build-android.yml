@@ -31,10 +31,18 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Accept Android SDK Licenses
+        run: |
+          # Accept all SDK licenses needed for build
+          # This is required before Gradle can install/use any SDK packages
+          yes | sdkmanager --licenses 2>&1 | tail -5
+          echo "=== License files ==="
+          ls "$ANDROID_HOME/licenses/" || true
+
       - name: Install Android SDK components
         run: |
           # Install platform-tools, platform 37, and build tools
-          yes | sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" --licenses 2>&1 | tail -5
+          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" 2>&1 | tail -5
           
           # Verify platform is installed
           if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ]; then
