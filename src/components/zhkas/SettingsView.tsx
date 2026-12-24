@@ -247,6 +247,15 @@ export function SettingsView({
               className="w-full rounded-2xl border border-white/20 bg-white/10 px-3.5 py-2 font-mono text-sm text-white tabular-nums focus:border-white/50 focus:outline-none"
             />
           </div>
+          <div className="mt-3 sm:col-span-2">
+            <button
+              type="button"
+              onClick={() => onUpdateProfile({ name: profile.name, incomeTarget: profile.incomeTarget })}
+              className="w-full rounded-2xl border border-emerald-400/50 bg-emerald-500/20 px-4 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/30 transition shadow-sm"
+            >
+              Simpan Profil & Gaji
+            </button>
+          </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/12 pt-4">
@@ -304,34 +313,6 @@ export function SettingsView({
               <Moon className="h-4 w-4" />
               <span>Gelap</span>
             </button>
-          </div>
-        </div>
-
-        {/* Fold / Screen Mode (moved out of main header for general-user clarity) */}
-        <div className="border-t border-white/15 pt-4">
-          <h2 className="font-display text-sm font-semibold">Ukuran Layar (Pratinjau)</h2>
-          <p className="mt-0.5 text-xs text-white/75">
-            Ubah tampilan antara ponsel lipat sempit, standar, atau layar lebar dengan rail samping.
-          </p>
-          <div className="mt-3 grid grid-cols-3 gap-2">
-            {FOLD_MODE_OPTIONS.map((opt) => {
-              const active = opt.id === foldMode;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onChangeFoldMode(opt.id)}
-                  className={`rounded-2xl border px-3 py-2.5 text-left transition-all ${
-                    active
-                      ? 'border-white/60 bg-white/20 text-white'
-                      : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/12'
-                  }`}
-                >
-                  <p className="text-xs font-semibold">{opt.label}</p>
-                  <p className="mt-0.5 text-[10px] text-white/70">{opt.desc}</p>
-                </button>
-              );
-            })}
           </div>
         </div>
 
@@ -472,7 +453,7 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Backdrop Picker (8 options: 5 lightweight adaptive gradients + 3 photos) */}
+        {/* Backdrop Picker (8 options: 5 lightweight adaptive gradients + 3 photos) + Custom file/gallery upload */}
         <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {BACKDROP_OPTIONS.map((bg) => {
             const active = bg.id === backdropId;
@@ -524,6 +505,42 @@ export function SettingsView({
               </button>
             );
           })}
+
+          {/* Custom Upload Backdrop Option */}
+          <label className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-dashed border-white/30 bg-white/5 text-left transition-all hover:bg-white/10 hover:border-white/50">
+            <div className="flex h-14 w-full items-center justify-center bg-black/30">
+              <Upload className="h-5 w-5 text-white/70 group-hover:text-white transition" />
+            </div>
+            <div className="bg-black/45 px-2.5 py-1.5">
+              <p className="truncate text-[11px] font-semibold text-white">Unggah Latar...</p>
+            </div>
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                  const dataUrl = evt.target?.result as string;
+                  if (dataUrl) {
+                    // Inject or update custom backdrop in BACKDROP_OPTIONS or storage
+                    const customObj: any = {
+                      id: 'custom_upload',
+                      label: file.name.length > 12 ? file.name.slice(0, 10) + '...' : file.name,
+                      src: dataUrl,
+                      location: 'Custom Upload',
+                      recommendedDarkGlass: false,
+                    };
+                    BACKDROP_OPTIONS.push(customObj);
+                    onChangeBackdrop('custom_upload' as any);
+                  }
+                };
+                reader.readAsDataURL(file);
+              }}
+            />
+          </label>
         </div>
 
         {/* Collapsible Advanced Optics */}
