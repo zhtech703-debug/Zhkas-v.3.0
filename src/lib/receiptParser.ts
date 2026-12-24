@@ -77,6 +77,24 @@ function parseAmount(text) {
       candidates.push({ n, score });
     }
   }
+  // Score line containing words that typically appear next to totals,
+  // even if OCR slightly garbles the word (e.g., "TOAL" -> "TOTAL")
+  function computeTotalScore(line: string): number {
+    const lowered = line.toLowerCase().trim();
+    let score = 0;
+    // Direct total keywords
+    const totalKeywords = ['total', 'grand total', 'subtotal', 'bayar', 'jual', 'beli', 'cash', 'tunai'];
+    for (const kw of totalKeywords) {
+      if (lowed.includes(kw)) { score += 30; }
+    }
+    // Fuzzy: if line contains at least 3 chars that overlap with 'total'
+    const overlap = totalKeywords.filter(kw => lowered.includes(kw.substring(0, Math.min(3, kw.length))));
+    if (overlap.length >= 2) score += 20;
+    // Numbers with format Rp. xxx.xxx or Rp xxx,xxx or just digits 3+ often indicate totals
+    if (/[0-9]{3,}/.test(lowered)) score += 10;
+    return score;
+  }
+
   const moneyRe = /(rp\s*)?([0-9]{1,3}(?:[., \t][0-9]{3})+(?:[.,]\d{2})?|[0-9]{4,})/gi;
   let m;
   const allText = String(text || '');

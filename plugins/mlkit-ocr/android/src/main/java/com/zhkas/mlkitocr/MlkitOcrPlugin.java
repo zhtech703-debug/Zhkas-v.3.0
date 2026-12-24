@@ -2,6 +2,10 @@ package com.zhkas.mlkitocr;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
 import android.util.Base64;
 
 import com.getcapacitor.JSArray;
@@ -17,10 +21,7 @@ import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
 /**
- * On-device ML Kit text recognition for receipt photos.
- *
- * <p>Only extracts recognized text; receipt parsing and field mapping stay in
- * the JavaScript receipt parser so behavior is easy to test.</p>
+ * On-device ML Kit text recognition for receipt photos with contrast and grayscale preprocessing.
  */
 @CapacitorPlugin(name = "MlkitOcr")
 public class MlkitOcrPlugin extends Plugin {
@@ -40,7 +41,6 @@ public class MlkitOcrPlugin extends Plugin {
             return;
         }
 
-        // Accept either a raw base64 payload or a data URL.
         int comma = imageBase64.indexOf(',');
         String raw = comma >= 0 ? imageBase64.substring(comma + 1) : imageBase64;
 
@@ -58,7 +58,10 @@ public class MlkitOcrPlugin extends Plugin {
             return;
         }
 
-        InputImage image = InputImage.fromBitmap(bitmap, 0);
+        // Apply preprocessing: Grayscale + Increased contrast for thermal receipt clarity
+        Bitmap processed = enhanceBitmapForOcr(bitmap);
+
+        InputImage image = InputImage.fromBitmap(processed, 0);
         TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         recognizer.process(image)
             .addOnSuccessListener(result -> {
@@ -66,14 +69,49 @@ public class MlkitOcrPlugin extends Plugin {
                     call.resolve(toResult(result));
                 } finally {
                     recognizer.close();
+                    if (processed != bitmap) {
+                        processed.recycle();
+                    }
                     bitmap.recycle();
                 }
             })
             .addOnFailureListener(e -> {
                 recognizer.close();
+                if (processed != bitmap) {
+                    processed.recycle();
+                }
                 bitmap.recycle();
                 call.reject("ML Kit recognition failed", "OCR_FAILED", e);
             });
+    }
+
+    private Bitmap enhanceBitmapForOcr(Bitmap src) {
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(dest);
+            Paint paint = new Paint();
+
+            ColorMatrix cm = new ColorMatrix();
+            cm.setSaturation(0); // Grayscale
+
+            // Increase contrast: scale factor 1.35, offset -35
+            float scale = 1.35f;
+            float translate = -35f;
+            ColorMatrix contrast = new ColorMatrix(new float[] {
+                scale, 0, 0, 0, translate,
+                0, scale, 0, 0, translate,
+                0, 0, scale, 0, translate,
+                0, 0, 0, 1, 0
+            });
+            cm.postConcat(contrast);
+            paint.setColorFilter(new ColorMatrixColorFilter(cm));
+            canvas.drawBitmap(src, 0, 0, paint);
+            return dest;
+        } catch (Throwable t) {
+            return src; // Fallback to original if enhancement fails
+        }
     }
 
     private JSObject toResult(Text result) {
