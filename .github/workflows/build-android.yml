@@ -97,9 +97,11 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          echo "Secret check: B64=${#KEYSTORE_B64} chars, PASS=${#KEYSTORE_PASSWORD} chars, ALIAS=${#KEY_ALIAS} chars, KEYPASS=${#KEY_PASSWORD} chars"
+          echo "=== DUMP ALL ENV ==="
+          env
+          echo "===================="
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::One or more keystore secrets are empty in GitHub Actions environment. Release build will fail."
+            echo "::error::One or more keystore secrets are empty in GitHub Actions environment."
             exit 1
           fi
           echo "All 4 keystore secrets are configured"
