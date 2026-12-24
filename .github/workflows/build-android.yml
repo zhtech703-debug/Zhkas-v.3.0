@@ -99,9 +99,8 @@ jobs:
           set -o pipefail
           echo "Secret check: B64=${#KEYSTORE_B64} chars, PASS=${#KEYSTORE_PASSWORD} chars, ALIAS=${#KEY_ALIAS} chars, KEYPASS=${#KEY_PASSWORD} chars"
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::warning::One or more keystore secrets are empty in GitHub Actions environment"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::One or more keystore secrets are empty in GitHub Actions environment. Release build will fail."
+            exit 1
           fi
           echo "All 4 keystore secrets are configured"
           
