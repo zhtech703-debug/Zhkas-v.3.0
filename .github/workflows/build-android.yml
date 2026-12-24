@@ -98,12 +98,17 @@ jobs:
         run: |
           set -o pipefail
           echo "=== DUMP ALL ENV ==="
-          env
+          env | sort
           echo "===================="
+          echo "KEYSTORE_B64 length: ${#KEYSTORE_B64}"
+          echo "KEYSTORE_PASSWORD length: ${#KEYSTORE_PASSWORD}"
+          echo "KEY_ALIAS length: ${#KEY_ALIAS}"
+          echo "KEY_PASSWORD length: ${#KEY_PASSWORD}"
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
             echo "::error::One or more keystore secrets are empty in GitHub Actions environment."
             exit 1
           fi
+          echo "All 4 keystore secrets are configured"
           echo "All 4 keystore secrets are configured"
           
           # Use our robust python script to decode
