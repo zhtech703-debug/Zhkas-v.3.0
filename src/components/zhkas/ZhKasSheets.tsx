@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -288,7 +288,7 @@ export function AddTransactionSheet({
     ) {
       setToAccountId(parsedQuick.toAccountId);
     }
-    setCaptureBanner(`Terisi otomatis: ${parsedQuick.name} · ${formatRupiah(parsedQuick.amount)}`);
+    setCaptureBanner(`Terisi otomatis: ${parsedQuick.name} Â· ${formatRupiah(parsedQuick.amount)}`);
     setQuickInput('');
     setShowDetails(true);
   };
@@ -422,7 +422,7 @@ export function AddTransactionSheet({
           </div>
           <p className="mt-2 text-xs text-white/60">
             {name.trim()
-              ? `${name.trim()} · ${CATEGORY_META[type === 'income' ? 'pemasukan' : type === 'transfer' ? 'transfer' : category].label}`
+              ? `${name.trim()} Â· ${CATEGORY_META[type === 'income' ? 'pemasukan' : type === 'transfer' ? 'transfer' : category].label}`
               : 'Masukkan nominal dengan keypad'}
           </p>
         </div>
@@ -538,7 +538,7 @@ export function AddTransactionSheet({
                     }}
                     className="min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/8 px-3 py-1 text-[11px] font-medium text-white/85 hover:bg-white/18"
                   >
-                    {tpl.name} · {formatRupiahCompact(tpl.amount)}
+                    {tpl.name} Â· {formatRupiahCompact(tpl.amount)}
                   </button>
                 ))}
               </div>
@@ -572,7 +572,7 @@ export function AddTransactionSheet({
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.bank} — {acc.kind}
+                        {acc.bank} â€” {acc.kind}
                       </option>
                     ))}
                   </select>
@@ -586,7 +586,7 @@ export function AddTransactionSheet({
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.bank} — {acc.kind}
+                        {acc.bank} â€” {acc.kind}
                       </option>
                     ))}
                   </select>
@@ -620,7 +620,7 @@ export function AddTransactionSheet({
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.bank} — {acc.kind}
+                        {acc.bank} â€” {acc.kind}
                       </option>
                     ))}
                     <option value="later">Diatur nanti</option>
@@ -910,7 +910,7 @@ export function VoiceCaptureSheet({
   return (
     <GlassSheet
       title="Catat Suara"
-      subtitle="Pengenalan suara perangkat · parser lokal"
+      subtitle="Pengenalan suara perangkat Â· parser lokal"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -996,7 +996,7 @@ export function VoiceCaptureSheet({
                 : phase === 'error'
                   ? 'Suara belum terbaca'
                   : parsed
-                    ? `Terdeteksi: ${parsed.name} · ${formatRupiah(parsed.amount)}`
+                    ? `Terdeteksi: ${parsed.name} Â· ${formatRupiah(parsed.amount)}`
                     : 'Ketik transaksi di kolom bawah'}
             </span>
           </div>
@@ -1191,7 +1191,7 @@ export function ReceiptScanSheet({
       setPhase('done');
       setStatus(
         amount > 0
-          ? `Terbaca: ${name} · ${formatRupiah(amount)}. Periksa lalu pakai ke form.`
+          ? `Terbaca: ${name} Â· ${formatRupiah(amount)}. Periksa lalu pakai ke form.`
           : `Teks terbaca, tapi nominal belum yakin. Isi nominal manual di bawah.`
       );
     } catch (error) {
@@ -1219,8 +1219,8 @@ export function ReceiptScanSheet({
       amount: finalAmount,
       name: finalName,
       category,
-      note: noteParts.join(' · '),
-      banner: `Terisi dari scan struk: ${finalName} — ${formatRupiah(finalAmount)}. Periksa lalu simpan.`,
+      note: noteParts.join(' Â· '),
+      banner: `Terisi dari scan struk: ${finalName} â€” ${formatRupiah(finalAmount)}. Periksa lalu simpan.`,
     });
   };
 
@@ -1230,15 +1230,15 @@ export function ReceiptScanSheet({
       amount: 0,
       name: '',
       category: 'lainnya',
-      note: 'Scan struk belum terbaca — diisi manual',
-      banner: 'Scan belum terbaca — lanjut isi transaksi manual.',
+      note: 'Scan struk belum terbaca â€” diisi manual',
+      banner: 'Scan belum terbaca â€” lanjut isi transaksi manual.',
     });
   };
 
   return (
     <GlassSheet
       title="Scan Struk"
-      subtitle="ML Kit OCR · diproses di perangkat"
+      subtitle="ML Kit OCR Â· diproses di perangkat"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -1562,7 +1562,7 @@ export function TransactionDetailSheet({
           <div>
             <p className="font-display text-base font-bold text-white">{transaction.name}</p>
             <p className="text-xs text-white/70">
-              {CATEGORY_META[transaction.category].label} · {transaction.id}
+              {CATEGORY_META[transaction.category].label} Â· {transaction.id}
             </p>
           </div>
         </div>
@@ -1580,7 +1580,7 @@ export function TransactionDetailSheet({
                   : 'text-white'
             }`}
           >
-            {isTransfer ? '' : isIncome ? '+' : '−'}
+            {isTransfer ? '' : isIncome ? '+' : 'âˆ’'}
             {formatRupiah(transaction.amount)}
           </p>
         </div>
@@ -1589,14 +1589,14 @@ export function TransactionDetailSheet({
           <div className="flex justify-between border-b border-white/10 pb-2">
             <span className="text-white/65">Tanggal</span>
             <span>
-              {formatGroupDate(transaction.date)} · {formatTime(transaction.date)}
+              {formatGroupDate(transaction.date)} Â· {formatTime(transaction.date)}
             </span>
           </div>
           <div className="flex justify-between border-b border-white/10 pb-2">
             <span className="text-white/65">Rekening</span>
             <span>
               {isTransfer
-                ? `${accName(transaction.accountId)} → ${accName(transaction.toAccountId ?? '')}`
+                ? `${accName(transaction.accountId)} â†’ ${accName(transaction.toAccountId ?? '')}`
                 : accName(transaction.accountId)}
             </span>
           </div>
@@ -1824,7 +1824,7 @@ export function DebtPaymentSheet({
 
   return (
     <GlassSheet
-      title={`Catat Bayar · ${debt.person}`}
+      title={`Catat Bayar Â· ${debt.person}`}
       subtitle={`Sisa ${formatRupiah(remaining)}`}
       config={config}
       tier={tier}
@@ -1876,7 +1876,7 @@ export function DebtPaymentSheet({
           >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.bank} — {a.kind}
+                {a.bank} â€” {a.kind}
               </option>
             ))}
           </select>
@@ -1949,7 +1949,7 @@ export function BudgetSheet({
   return (
     <GlassSheet
       title="Rencana Budget"
-      subtitle="Alokasi otomatis dari gaji — tidak memotong saldo"
+      subtitle="Alokasi otomatis dari gaji â€” tidak memotong saldo"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -2104,7 +2104,7 @@ export function NotificationInboxSheet({
                   </span>
                   <div>
                     <p className="text-xs font-semibold text-white">
-                      {n.app} · {n.title}
+                      {n.app} Â· {n.title}
                     </p>
                     <p className="text-[10px] text-white/60">{n.time}</p>
                   </div>
@@ -2118,7 +2118,7 @@ export function NotificationInboxSheet({
                   className="flex-1 rounded-xl px-3 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
                   style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
                 >
-                  Catat {n.type === 'income' ? '+' : '−'}
+                  Catat {n.type === 'income' ? '+' : 'âˆ’'}
                   {formatRupiah(n.amount)}
                 </button>
                 <button
@@ -2209,7 +2209,7 @@ export function SubscriptionsSheet({
                   {s.name}
                 </p>
                 <p className="text-[11px] text-white/65 tabular-nums">
-                  {formatRupiah(s.amount)} · Tgl {s.dayOfMonth}
+                  {formatRupiah(s.amount)} Â· Tgl {s.dayOfMonth}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2264,7 +2264,7 @@ export function SubscriptionsSheet({
               type="number"
               min={1}
               max={31}
-              aria-label="Tanggal jatuh tempo (1–31)"
+              aria-label="Tanggal jatuh tempo (1â€“31)"
               value={day}
               onChange={(e) => {
                 setDay(e.target.value);
@@ -2360,7 +2360,7 @@ export function TemplatesSheet({
               <div>
                 <p className="text-sm font-semibold text-white">{t.name}</p>
                 <p className="text-[11px] text-white/65 tabular-nums">
-                  {CATEGORY_META[t.category].label} · {formatRupiah(t.amount)}
+                  {CATEGORY_META[t.category].label} Â· {formatRupiah(t.amount)}
                 </p>
               </div>
               <button
@@ -2451,7 +2451,7 @@ export function AddAccountSheet({
   const [bank, setBank] = useState('');
   const [kind, setKind] = useState('Tabungan');
   const [cardType, setCardType] = useState('Dompet digital');
-  const [balance, setBalance] = useState('');
+  const [amountRaw, setAmountRaw] = useState('');
   const [network, setNetwork] = useState('QRIS');
   const [theme, setTheme] = useState<NewAccountPayload['theme']>('ocean');
 
@@ -2462,7 +2462,7 @@ export function AddAccountSheet({
       bank,
       kind,
       cardType,
-      initialBalance: Number(balance.replace(/[^\d]/g, '')) || 0,
+      initialBalance: amountRaw ? Number(amountRaw.replace(/[^\d]/g, '')) : 0,
       network,
       theme,
     });
@@ -2501,8 +2501,8 @@ export function AddAccountSheet({
             type="text"
             inputMode="numeric"
             placeholder="Saldo awal (Rp)"
-            value={balance}
-            onChange={(e) => setBalance(e.target.value.replace(/[^\d]/g, ''))}
+            value={amountRaw}
+            onChange={(e) => setAmountRaw(e.target.value.replace(/[^\d]/g, ''))}
             className="rounded-2xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white tabular-nums placeholder-white/45 focus:outline-none"
           />
           <select
@@ -2659,7 +2659,7 @@ export function ImportExcelSheet({
   return (
     <GlassSheet
       title="Impor Excel / CSV"
-      subtitle="Mendukung .xlsx, .xls, dan .csv · diproses 100% di perangkat"
+      subtitle="Mendukung .xlsx, .xls, dan .csv Â· diproses 100% di perangkat"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -2717,7 +2717,7 @@ export function ImportExcelSheet({
               </span>
               <span className="text-[11px] text-white/65">
                 Sheet: {parsed.sheetName}
-                {parsed.skippedRows > 0 ? ` · ${parsed.skippedRows} dilewati` : ''}
+                {parsed.skippedRows > 0 ? ` Â· ${parsed.skippedRows} dilewati` : ''}
               </span>
             </div>
 
@@ -2739,7 +2739,7 @@ export function ImportExcelSheet({
               </div>
               <div className="rounded-xl bg-white/6 px-3 py-2">
                 <p className="text-white/65">Pengeluaran</p>
-                <p className="font-bold text-white">−{formatRupiahCompact(totalExpense)}</p>
+                <p className="font-bold text-white">âˆ’{formatRupiahCompact(totalExpense)}</p>
               </div>
             </div>
 
@@ -2752,7 +2752,7 @@ export function ImportExcelSheet({
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-white">{item.name}</p>
                     <p className="text-[10px] text-white/60">
-                      {item.date.slice(0, 10)} · {CATEGORY_META[item.category].label}
+                      {item.date.slice(0, 10)} Â· {CATEGORY_META[item.category].label}
                     </p>
                   </div>
                   <span
@@ -2764,7 +2764,7 @@ export function ImportExcelSheet({
                           : 'text-white'
                     }`}
                   >
-                    {item.type === 'income' ? '+' : item.type === 'transfer' ? '' : '−'}
+                    {item.type === 'income' ? '+' : item.type === 'transfer' ? '' : 'âˆ’'}
                     {formatRupiahCompact(item.amount)}
                   </span>
                 </div>
@@ -2968,3 +2968,4 @@ export function DataExportSheet({
     </GlassSheet>
   );
 }
+
