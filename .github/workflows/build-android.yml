@@ -31,11 +31,24 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK 37 & accept licenses
+      - name: Accept Android SDK Licenses
+        # Accept all SDK licenses needed for build
+        # This writes acceptance files to $ANDROID_HOME/licenses/
         run: |
-          # Accept all SDK licenses needed for build
-          echo "y" | sdkmanager --licenses 2>&1 | tail -1
-          # Install required platforms and tools
+          echo y | sdkmanager --licenses 2>&1 | grep -o "License accepted" | wc -l | xargs -I{} echo "Accepted {} licenses"
+          # Verify key licenses are accepted
+          if [ ! -f "$ANDROID_HOME/licenses/android-sdk-license" ]; then
+            echo "::error::Android SDK license file not found"
+            exit 1
+          fi
+          if [ ! -f "$ANDROID_HOME/licenses/android-sdk-preview-license" ]; then
+            echo "::error::Android SDK preview license file not found"
+            exit 1
+          fi
+
+      - name: Install Android SDK 37 & components
+        run: |
+          # Install required platforms and build tools
           sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" --no_https 2>&1 | tail -5
           
           # Verify platform is installed
