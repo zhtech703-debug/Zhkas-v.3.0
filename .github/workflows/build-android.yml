@@ -121,18 +121,15 @@ jobs:
             exit 0
           fi
           echo "Keystore file size: $(stat -c%s "$RUNNER_TEMP/zhkas-release.jks") bytes"
-          # Validate it is a real keystore before spending minutes on a build
+          # Attempt keytool validation but NEVER exit early - just log and continue
+          # to the gradle build so the real signing error appears in the log
           if command -v keytool >/dev/null 2>&1; then
-            if keytool -list -keystore "$RUNNER_TEMP/zhkas-release.jks" -storepass "$KEYSTORE_PASSWORD" >/dev/null 2>&1; then
-              echo "Keystore validated with keytool (password OK)"
-            else
-              echo "::error::keytool could not open the keystore with the given password"
-              echo "signed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+            keytool -list -keystore "$RUNNER_TEMP/zhkas-release.jks" -storepass "$KEYSTORE_PASSWORD" 2>&1 || \
+              echo "::warning::keytool validation failed, will attempt build anyway"
           else
             echo "::warning::keytool not available, skipping keystore validation"
           fi
+          # Run the release build - let gradle handle signing and report real errors
           ./gradlew assembleRelease bundleRelease --no-daemon \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/zhkas-release.jks" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
