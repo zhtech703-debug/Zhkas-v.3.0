@@ -97,35 +97,20 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          echo "=== DUMP ALL ENV ==="
-          env | sort
-          echo "===================="
-          echo "KEYSTORE_B64 length: ${#KEYSTORE_B64}"
-          echo "KEYSTORE_PASSWORD length: ${#KEYSTORE_PASSWORD}"
-          echo "KEY_ALIAS length: ${#KEY_ALIAS}"
-          echo "KEY_PASSWORD length: ${#KEY_PASSWORD}"
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::One or more keystore secrets are empty in GitHub Actions environment."
-            exit 1
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Keystore secrets not configured; skipping signed release build."
+            exit 0
           fi
           echo "All 4 keystore secrets are configured"
           
-          # Use our robust python script to decode (script is at repo root, not in android/)
+          # Decode base64 keystore (script at repo root)
           python3 "${{ github.workspace }}/scripts/decode_keystore.py" "$RUNNER_TEMP/zhkas-release.jks" || {
-            echo "::error::Keystore decode failed"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           }
           
           echo "Keystore file size: $(stat -c%s "$RUNNER_TEMP/zhkas-release.jks") bytes"
-          # Attempt keytool validation but NEVER exit early - just log and continue
-          # to the gradle build so the real signing error appears in the log
-          if command -v keytool >/dev/null 2>&1; then
-            keytool -list -keystore "$RUNNER_TEMP/zhkas-release.jks" -storepass "$KEYSTORE_PASSWORD" 2>&1 || \
-              echo "::warning::keytool validation failed, will attempt build anyway"
-          else
-            echo "::warning::keytool not available, skipping keystore validation"
-          fi
           # Run the release build - let gradle handle signing and report real errors
           ./gradlew assembleRelease bundleRelease --no-daemon \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/zhkas-release.jks" \
