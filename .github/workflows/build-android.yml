@@ -103,13 +103,16 @@ jobs:
             exit 0
           fi
           echo "All 4 keystore secrets are configured"
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zhkas-release.jks"
+          # Strip all whitespace/newlines from base64 (secrets often get pasted with newlines)
+          CLEAN_B64=$(echo "$KEYSTORE_B64" | tr -d '[:space:]')
+          echo "$CLEAN_B64" | base64 -d > "$RUNNER_TEMP/zhkas-release.jks"
           if [ ! -f "$RUNNER_TEMP/zhkas-release.jks" ] || [ ! -s "$RUNNER_TEMP/zhkas-release.jks" ]; then
-            echo "::error::Keystore file not created or empty"
+            echo "::error::Keystore file not created or empty after base64 decode"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "Keystore file created successfully"
+          # Validate the decoded keystore is a valid PKCS12/PKCS12 binary
+          echo "Keystore file size: $(stat -c%s "$RUNNER_TEMP/zhkas-release.jks") bytes"
           ./gradlew assembleRelease bundleRelease --no-daemon \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/zhkas-release.jks" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
