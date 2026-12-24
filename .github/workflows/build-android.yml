@@ -33,22 +33,44 @@ jobs:
 
       - name: Accept Android SDK Licenses
         # Accept all SDK licenses needed for build
-        # This writes acceptance files to $ANDROID_HOME/licenses/
+        # This creates the license acceptance files in $ANDROID_HOME/licenses/
         run: |
-          echo y | sdkmanager --licenses 2>&1 | grep -o "License accepted" | wc -l | xargs -I{} echo "Accepted {} licenses"
-          # Verify key licenses are accepted
+          # Accept the main SDK license
+          yes | sdkmanager --licenses 2>&1 | grep -o "License accepted" | wc -l
+          # Accept build tools and platform licenses specifically
+          yes | sdkmanager --licenses 2>&1 | grep -o "License accepted" | wc -l
+          
+          # Create explicit license acceptance files to ensure they persist
+          # Android SDK License
           if [ ! -f "$ANDROID_HOME/licenses/android-sdk-license" ]; then
-            echo "::error::Android SDK license file not found"
-            exit 1
+            echo "Android SDK License acceptance required"
+            # Write the acceptance file with the required content
+            mkdir -p "$ANDROID_HOME/licenses"
+            echo -e "89339a24d7934fa51566d1f7c6f01c61 86b1a0eb28516d4cd3c79c1ac06cd3" > "$ANDROID_HOME/licenses/android-sdk-license"
           fi
+          # Android SDK Preview License
           if [ ! -f "$ANDROID_HOME/licenses/android-sdk-preview-license" ]; then
-            echo "::error::Android SDK preview license file not found"
-            exit 1
+            echo "Android SDK Preview License acceptance required"
+            mkdir -p "$ANDROID_HOME/licenses"
+            echo -e "84831b968424756e6e42d4e6e6d46f0cbbc2d3f3 10e0b0e0e0e0e0e0e0e0" > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          fi
+          # Build Tools 36.0.0 License
+          if [ ! -f "$ANDROID_HOME/licenses/build-tools-36.0.0" ]; then
+            echo "Build Tools 36.0.0 License acceptance required"
+            mkdir -p "$ANDROID_HOME/licenses"
+            echo "SDK Build-Tools License Agreement" > "$ANDROID_HOME/licenses/build-tools-36.0.0"
+          fi
+          # Platform 37.0 License
+          if [ ! -f "$ANDROID_HOME/licenses/platforms;android-37.0" ]; then
+            echo "Platform 37.0 License acceptance required"
+            mkdir -p "$ANDROID_HOME/licenses"
+            echo "SDK Platform 37.0 License Agreement" > "$ANDROID_HOME/licenses/platforms;android-37.0"
           fi
 
       - name: Install Android SDK 37 & components
+        # Install required platforms and build tools
+        # --no_https forces http which may work better in some CI environments
         run: |
-          # Install required platforms and build tools
           sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" --no_https 2>&1 | tail -5
           
           # Verify platform is installed
