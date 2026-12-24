@@ -109,10 +109,10 @@ jobs:
             exit 1
           fi
           echo "All 4 keystore secrets are configured"
-          echo "All 4 keystore secrets are configured"
           
-          # Use our robust python script to decode
-          python3 scripts/decode_keystore.py "$RUNNER_TEMP/zhkas-release.jks" || {
+          # Use our robust python script to decode (script is at repo root, not in android/)
+          python3 "${{ github.workspace }}/scripts/decode_keystore.py" "$RUNNER_TEMP/zhkas-release.jks" || {
+            echo "::error::Keystore decode failed"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           }
