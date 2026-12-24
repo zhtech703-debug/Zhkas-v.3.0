@@ -792,8 +792,8 @@ export function SettingsView({
               }`}
             >
               Rekening, transaksi, budget, pinjaman, langganan, pintasan, profil, dan
-              pengaturan akan dikembalikan ke kondisi awal. Tindakan ini tidak dapat
-              dibatalkan.
+              setelan privasi akan dikembalikan ke kondisi awal (tema tampilan tetap).
+              Tindakan ini tidak dapat dibatalkan.
             </p>
             <div className="mt-3 flex gap-2">
               <button

@@ -2933,8 +2933,9 @@ export function DataExportSheet({
               }`}
             >
               Rekening, transaksi, budget, pinjaman, langganan, pintasan, profil, dan
-              pengaturan akan dikembalikan ke kondisi awal. Ekspor backup terlebih dahulu
-              bila data masih dibutuhkan. Tindakan ini tidak dapat dibatalkan.
+              setelan privasi akan dikembalikan ke kondisi awal (tema tampilan tetap).
+              Ekspor backup terlebih dahulu bila data masih dibutuhkan. Tindakan ini
+              tidak dapat dibatalkan.
             </p>
             <div className="mt-3 flex gap-2">
               <button
