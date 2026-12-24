@@ -104,32 +104,13 @@ jobs:
             exit 0
           fi
           echo "All 4 keystore secrets are configured"
-          set -o pipefail
-          # Base64 decode via python3: handles raw base64, ANDROID_KEYSTORE_BASE64= prefix, quotes, and whitespace
-          python3 -c "
-import os, sys, base64, re
-s = os.environ.get('KEYSTORE_B64', '')
-if 'ANDROID_KEYSTORE_BASE64=' in s:
-    s = s.split('ANDROID_KEYSTORE_BASE64=', 1)[1]
-s = s.strip('\'\"')
-s = re.sub(r'[^A-Za-z0-9+/=]', '', s)
-if not s:
-    print('::error::No valid base64 data found in KEYSTORE_B64')
-    sys.exit(1)
-raw = base64.b64decode(s)
-out_path = sys.argv[1]
-with open(out_path, 'wb') as f:
-    f.write(raw)
-print(f'Successfully decoded {len(raw)} bytes to {out_path}')
-" "$RUNNER_TEMP/zhkas-release.jks" || {
+          
+          # Use our robust python script to decode
+          python3 scripts/decode_keystore.py "$RUNNER_TEMP/zhkas-release.jks" || {
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           }
-          if [ ! -s "$RUNNER_TEMP/zhkas-release.jks" ]; then
-            echo "::error::Keystore file is empty after decode"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          
           echo "Keystore file size: $(stat -c%s "$RUNNER_TEMP/zhkas-release.jks") bytes"
           # Attempt keytool validation but NEVER exit early - just log and continue
           # to the gradle build so the real signing error appears in the log
