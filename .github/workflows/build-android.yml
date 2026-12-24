@@ -104,14 +104,16 @@ jobs:
           fi
           echo "All 4 keystore secrets are configured"
           set -o pipefail
-          # Base64 secrets often carry trailing newlines/whitespace.
-          # Decode with OpenSSL first (most forgiving), fall back to base64 -d.
-          if echo "$KEYSTORE_B64" | tr -d '[:space:]' | openssl base64 -d -out "$RUNNER_TEMP/zhkas-release.jks" 2>/dev/null; then
-            echo "Decoded with openssl (success)"
-          elif echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/zhkas-release.jks" 2>/dev/null; then
+          # Base64 secrets: strip all whitespace/newlines first.
+          # GNU base64 -d (Linux) / openssl base64 -d -A / python3 base64
+          if echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/zhkas-release.jks" 2>/dev/null && [ -s "$RUNNER_TEMP/zhkas-release.jks" ]; then
             echo "Decoded with base64 -d (success)"
+          elif echo "$KEYSTORE_B64" | tr -d '[:space:]' | openssl base64 -d -A -out "$RUNNER_TEMP/zhkas-release.jks" 2>/dev/null && [ -s "$RUNNER_TEMP/zhkas-release.jks" ]; then
+            echo "Decoded with openssl base64 -d -A (success)"
+          elif python3 -c "import os, sys, base64; raw=base64.b64decode(os.environ['KEYSTORE_B64']); open(sys.argv[1],'wb').write(raw)" "$RUNNER_TEMP/zhkas-release.jks" 2>/dev/null && [ -s "$RUNNER_TEMP/zhkas-release.jks" ]; then
+            echo "Decoded with python3 base64 (success)"
           else
-            echo "::error::Keystore base64 decode failed with both openssl and base64"
+            echo "::error::Keystore base64 decode failed with base64, openssl -A, and python3"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
