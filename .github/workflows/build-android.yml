@@ -31,25 +31,14 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK Licenses
-        # Accept all SDK licenses interactively
-        # This is the standard method - piping 'y' to sdkmanager --licenses
+      - name: Install Android SDK components
         run: |
-          printf 'y\n' | sdkmanager --licenses 2>&1 | tail -3
-          # Verify licenses were accepted by checking the license files exist
-          if [ ! -f "$ANDROID_HOME/licenses/android-sdk-license" ] || [ ! -f "$ANDROID_HOME/licenses/android-sdk-preview-license" ]; then
-            echo "::error::SDK licenses not accepted properly"
-            exit 1
-          fi
-
-      - name: Install Android SDK 37 & components
-        # Install required platforms and build tools
-        run: |
-          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" 2>&1 | tail -5
+          # Install platform-tools, platform 37, and build tools
+          yes | sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" --licenses 2>&1 | tail -5
           
           # Verify platform is installed
           if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ]; then
-            echo "::error::Platform android-37.0 tidak terpasang di SDK"
+            echo "::error::Platform android-37.0 tidak terpasang"
             exit 1
           fi
 
@@ -66,10 +55,8 @@ jobs:
           fi
           npx cap sync android
           chmod +x android/gradlew
-          echo "--- Platform SDK terpasang ---"
-          ls "$ANDROID_HOME/platforms" || true
 
-      # Create local.properties so Gradle can find the SDK
+      # CRITICAL: Create local.properties so Gradle can find the SDK
       - name: Configure local.properties
         run: |
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
