@@ -2107,6 +2107,7 @@ export function NotificationInboxSheet({
   onClose,
   onRecord,
   onDismiss,
+  onLoadPending,
 }: {
   notifications: NotificationCandidate[];
   blockedOtp: number;
@@ -2115,6 +2116,7 @@ export function NotificationInboxSheet({
   onClose: () => void;
   onRecord: (id: string) => void;
   onDismiss: (id: string) => void;
+  onLoadPending?: () => Promise<void>;
 }) {
   const isLight = useThemeMode() === 'light';
   const [status, setStatus] = useState<{
@@ -2130,7 +2132,18 @@ export function NotificationInboxSheet({
   const handleToggle = async (val: boolean) => {
     const next = await setNotificationCaptureEnabled(val);
     setStatus(next);
+    // Saat capture diaktifkan, segera muat notifikasi tertunda
+    if (val) {
+      void onLoadPending?.();
+    }
   };
+
+  // Muat notifikasi tertunda saat sheet dibuka dan capture aktif
+  useEffect(() => {
+    if (status?.captureEnabled) {
+      void onLoadPending?.();
+    }
+  }, [status?.captureEnabled, onLoadPending]);
 
   return (
     <GlassSheet

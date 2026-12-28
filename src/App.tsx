@@ -1021,6 +1021,17 @@ export default function App() {
             if (editId) {
               store.updateTransaction(editId, payload);
               showToast('Transaksi diperbarui');
+            } else if (payload.category === 'hutang') {
+              // Catat ke buku pinjaman (DebtItem) selain transaksi pengeluaran
+              store.addDebt({
+                person: payload.name,
+                direction: 'hutang',
+                amount: payload.amount,
+                dueDate: payload.date,
+                note: payload.note,
+              });
+              store.addTransaction(payload);
+              showToast('Pinjaman dicatat ke buku pinjaman');
             } else {
               store.addTransaction(payload);
               showToast(
@@ -1147,6 +1158,7 @@ export default function App() {
             store.dismissNotification(id);
             showToast('Notifikasi diabaikan');
           }}
+          onLoadPending={store.loadPendingNotifications}
         />
       )}
 

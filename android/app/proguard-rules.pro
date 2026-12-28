@@ -19,3 +19,16 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Capacitor plugin classes (accessed via reflection)
+-keep class com.getcapacitor.** { *; }
+-keep interface com.getcapacitor.** { *; }
+
+# Keep ML Kit classes used by mlkit-ocr plugin
+-keep class com.google.mlkit.** { *; }
+-keep interface com.google.mlkit.** { *; }
+-keepnames class com.google.mlkit.vision.text.** { *; }
+
+# Keep ZhKas plugin classes
+-keep class com.zhkas.** { *; }
+-keepnames class com.zhkas.** { *; }
