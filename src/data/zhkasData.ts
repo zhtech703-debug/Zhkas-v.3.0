@@ -136,6 +136,17 @@ export interface UserProfile {
   emergencyFundCurrent: number;
 }
 
+export type CloudSyncMode = 'manual' | 'auto';
+
+export interface CloudSettings {
+  email: string;
+  name: string;
+  photoUrl: string;
+  syncMode: CloudSyncMode;
+  lastSyncAt: string;
+  clientId: string;
+}
+
 export interface AppSettings {
   appLock: boolean;
   /** SHA-256 hash PIN kunci aplikasi (kosong bila kunci belum diatur). */
@@ -145,6 +156,7 @@ export interface AppSettings {
   payday: number;
   savingsPct: number;
   lastSyncLabel: string;
+  cloud: CloudSettings;
 }
 
 export type ZhKasMainTab = 'home' | 'activity' | 'stats' | 'pinjaman' | 'account';
@@ -231,39 +243,16 @@ export const BUDGET_CATEGORY_KEYS: BudgetCategoryKey[] = [
   'hutang',
 ];
 
-export const INITIAL_ACCOUNTS: BankAccount[] = [
-  {
-    id: 'kas',
-    bank: 'Kas Tunai',
-    theme: 'ocean',
-    kind: 'Dompet Harian',
-    cardType: 'Tunai',
-    initialBalance: 0,
-    cardNumber: '0000  ••••  ••••  0001',
-    holder: 'PENGGUNA',
-    expiry: '12/30',
-    network: 'TUNAI',
-    gradient:
-      'linear-gradient(135deg, rgba(17,72,82,0.72) 0%, rgba(10,43,54,0.68) 48%, rgba(5,21,29,0.78) 100%)',
-    glow: 'rgba(103, 232, 249, 0.28)',
-    accent: '#A5F3FC',
-  },
-  {
-    id: 'bank',
-    bank: 'Bank Utama',
-    theme: 'midnight',
-    kind: 'Tabungan',
-    cardType: 'Rekening',
-    initialBalance: 0,
-    cardNumber: '0000  ••••  ••••  0002',
-    holder: 'PENGGUNA',
-    expiry: '12/30',
-    network: 'QRIS',
-    gradient:
-      'linear-gradient(135deg, rgba(26,73,125,0.72) 0%, rgba(13,42,84,0.68) 48%, rgba(6,15,34,0.78) 100%)',
-    glow: 'rgba(125, 211, 252, 0.36)',
-    accent: '#BFEAFF',
-  },
+/**
+ * Aplikasi mulai tanpa dompet contoh. Pengguna menambahkan dompet sendiri
+ * lewat menu Akun > Tambah Dompet agar saldo dan laporan tidak tercampur data demo.
+ */
+export const INITIAL_ACCOUNTS: BankAccount[] = [];
+
+/** Dompet demo dari versi sebelumnya; dibersihkan saat migrasi data lama. */
+export const LEGACY_DEMO_ACCOUNTS: { id: string; bank: string }[] = [
+  { id: 'kas', bank: 'Kas Tunai' },
+  { id: 'bank', bank: 'Bank Utama' },
 ];
 
 export const DEFAULT_BUDGETS: Record<BudgetCategoryKey, number> = {
@@ -285,6 +274,15 @@ export const DEFAULT_PROFILE: UserProfile = {
   emergencyFundCurrent: 0,
 };
 
+export const DEFAULT_CLOUD_SETTINGS: CloudSettings = {
+  email: '',
+  name: '',
+  photoUrl: '',
+  syncMode: 'manual',
+  lastSyncAt: '',
+  clientId: '',
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   appLock: false,
   appLockPinHash: '',
@@ -293,5 +291,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   payday: 25,
   savingsPct: 20,
   lastSyncLabel: 'Belum pernah',
+  cloud: { ...DEFAULT_CLOUD_SETTINGS },
 };
 

@@ -21,6 +21,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "google-drive-auth": "file:plugins/google-drive-auth",
     "lucide-react": "^0.546.0",
     "mlkit-ocr": "file:plugins/mlkit-ocr",
     "react": "^19.0.1",

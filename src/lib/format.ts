@@ -137,6 +137,7 @@ export interface ParsedQuickEntry {
   name: string;
   amount: number;
   category: 'makan' | 'transport' | 'belanja' | 'tagihan' | 'hiburan' | 'kesehatan' | 'hutang' | 'lainnya' | 'pemasukan' | 'transfer';
+  accountId?: string;
   toAccountId?: string;
 }
 
@@ -183,12 +184,25 @@ export function parseQuickEntry(
   const lower = text.toLowerCase();
 
   let type: ParsedQuickEntry['type'] = 'expense';
+  let accountId: string | undefined = accounts[0]?.id;
   let toAccountId: string | undefined;
 
   if (/\b(transfer|tf|kirim|top\s?up|isi saldo)\b/.test(lower)) {
     type = 'transfer';
-    const matched = accounts.find((a) => lower.includes(a.bank.toLowerCase()) || lower.includes(a.id.toLowerCase()));
-    if (matched) toAccountId = matched.id;
+    const matched = accounts.find(
+      (a) =>
+        lower.includes(a.bank.toLowerCase()) ||
+        (a.id.length > 2 && lower.includes(a.id.toLowerCase()))
+    );
+    if (matched) {
+      toAccountId = matched.id;
+      // Sumber transfer harus dompet lain agar form tidak ditolak karena
+      // rekening asal dan tujuan sama.
+      accountId = accounts.find((a) => a.id !== matched.id)?.id ?? matched.id;
+    } else {
+      accountId = accounts[0]?.id;
+      toAccountId = accounts.find((a) => a.id !== accountId)?.id;
+    }
   } else if (/\b(gaji|bonus|income|masuk|pemasukan|terima|honor|thr|freelance|refund|cashback)\b/.test(lower)) {
     type = 'income';
   }
@@ -218,5 +232,5 @@ export function parseQuickEntry(
     ? cleanedName.charAt(0).toUpperCase() + cleanedName.slice(1)
     : labelFallback;
 
-  return { type, name: finalName, amount, category, toAccountId };
+  return { type, name: finalName, amount, category, accountId, toAccountId };
 }

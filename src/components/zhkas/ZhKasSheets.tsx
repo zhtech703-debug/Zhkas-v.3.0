@@ -10,6 +10,8 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  LogIn,
+  LogOut,
   Mic,
   Pencil,
   Plus,
@@ -26,6 +28,7 @@ import {
   BudgetCategoryKey,
   CATEGORY_META,
   CategoryKey,
+  CloudSettings,
   DebtDirection,
   DebtItem,
   NotificationCandidate,
@@ -55,6 +58,22 @@ import {
   NewTransactionPayload,
 } from '../../lib/zhkasStore';
 import { recognizeReceiptFromBlob } from '../../lib/receiptOcr';
+import {
+  BackupState,
+  deleteBackup,
+  downloadBackup,
+  DriveBackupFile,
+  ensureAccessToken,
+  formatCloudDate,
+  formatCloudSize,
+  hasActiveSession,
+  isCloudSignedIn,
+  listBackups,
+  shouldOfferRestore,
+  signInWithGoogle,
+  signOutGoogle,
+  uploadCurrentBackup,
+} from '../../lib/cloud';
 import {
   cancelNativeSpeech,
   isNativeSpeechAvailable,
@@ -194,6 +213,8 @@ export interface CapturePrefill {
   amount: number;
   name: string;
   category?: CategoryKey;
+  accountId?: string;
+  toAccountId?: string;
   note?: string;
   banner?: string;
 }
@@ -248,15 +269,28 @@ export function AddTransactionSheet({
         ? prefill.category
         : 'makan'
   );
-  const [accountId, setAccountId] = useState(
-    editTransaction?.accountId ?? accounts[0]?.id ?? 'bca'
-  );
-  const [toAccountId, setToAccountId] = useState(
-    editTransaction?.toAccountId ??
-      accounts.find((a) => a.id !== (editTransaction?.accountId ?? accounts[0]?.id))?.id ??
-      accounts[1]?.id ??
-      'blu'
-  );
+  const initialAccountId =
+    editTransaction?.accountId &&
+    (accounts.some((a) => a.id === editTransaction.accountId) ||
+      editTransaction.accountId === 'later')
+      ? editTransaction.accountId
+      : prefill?.accountId && accounts.some((a) => a.id === prefill.accountId)
+        ? prefill.accountId
+        : accounts[0]?.id ?? 'later';
+  const initialToAccountId =
+    editTransaction?.toAccountId &&
+    editTransaction.toAccountId !== initialAccountId &&
+    accounts.some((a) => a.id === editTransaction.toAccountId)
+      ? editTransaction.toAccountId
+      : prefill?.toAccountId &&
+          prefill.toAccountId !== initialAccountId &&
+          accounts.some((a) => a.id === prefill.toAccountId)
+        ? prefill.toAccountId
+        : accounts.find((a) => a.id !== initialAccountId)?.id ??
+          accounts[1]?.id ??
+          'later';
+  const [accountId, setAccountId] = useState(initialAccountId);
+  const [toAccountId, setToAccountId] = useState(initialToAccountId);
   const [dateStr, setDateStr] = useState(
     editTransaction ? toDateInputValue(new Date(editTransaction.date)) : toDateInputValue()
   );
@@ -281,14 +315,22 @@ export function AddTransactionSheet({
     ) {
       setCategory(parsedQuick.category);
     }
-    if (
-      parsedQuick.type === 'transfer' &&
-      parsedQuick.toAccountId &&
-      parsedQuick.toAccountId !== accountId
+    if (parsedQuick.type === 'transfer' && parsedQuick.toAccountId) {
+      const source =
+        parsedQuick.accountId && parsedQuick.accountId !== parsedQuick.toAccountId
+          ? parsedQuick.accountId
+          : accounts.find((a) => a.id !== parsedQuick.toAccountId)?.id;
+      if (source) setAccountId(source);
+      if (parsedQuick.toAccountId !== source) {
+        setToAccountId(parsedQuick.toAccountId);
+      }
+    } else if (
+      parsedQuick.accountId &&
+      accounts.some((a) => a.id === parsedQuick.accountId)
     ) {
-      setToAccountId(parsedQuick.toAccountId);
+      setAccountId(parsedQuick.accountId);
     }
-    setCaptureBanner(`Terisi otomatis: ${parsedQuick.name} Â· ${formatRupiah(parsedQuick.amount)}`);
+    setCaptureBanner(`Terisi otomatis: ${parsedQuick.name} · ${formatRupiah(parsedQuick.amount)}`);
     setQuickInput('');
     setShowDetails(true);
   };
@@ -422,7 +464,7 @@ export function AddTransactionSheet({
           </div>
           <p className="mt-2 text-xs text-white/60">
             {name.trim()
-              ? `${name.trim()} Â· ${CATEGORY_META[type === 'income' ? 'pemasukan' : type === 'transfer' ? 'transfer' : category].label}`
+              ? `${name.trim()} · ${CATEGORY_META[type === 'income' ? 'pemasukan' : type === 'transfer' ? 'transfer' : category].label}`
               : 'Masukkan nominal dengan keypad'}
           </p>
         </div>
@@ -538,7 +580,7 @@ export function AddTransactionSheet({
                     }}
                     className="min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/8 px-3 py-1 text-[11px] font-medium text-white/85 hover:bg-white/18"
                   >
-                    {tpl.name} Â· {formatRupiahCompact(tpl.amount)}
+                    {tpl.name} · {formatRupiahCompact(tpl.amount)}
                   </button>
                 ))}
               </div>
@@ -572,7 +614,7 @@ export function AddTransactionSheet({
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.bank} â€” {acc.kind}
+                        {acc.bank} — {acc.kind}
                       </option>
                     ))}
                   </select>
@@ -586,7 +628,7 @@ export function AddTransactionSheet({
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.bank} â€” {acc.kind}
+                        {acc.bank} — {acc.kind}
                       </option>
                     ))}
                   </select>
@@ -620,7 +662,7 @@ export function AddTransactionSheet({
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.bank} â€” {acc.kind}
+                        {acc.bank} — {acc.kind}
                       </option>
                     ))}
                     <option value="later">Diatur nanti</option>
@@ -910,7 +952,7 @@ export function VoiceCaptureSheet({
   return (
     <GlassSheet
       title="Catat Suara"
-      subtitle="Pengenalan suara perangkat Â· parser lokal"
+      subtitle="Pengenalan suara perangkat · parser lokal"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -996,7 +1038,7 @@ export function VoiceCaptureSheet({
                 : phase === 'error'
                   ? 'Suara belum terbaca'
                   : parsed
-                    ? `Terdeteksi: ${parsed.name} Â· ${formatRupiah(parsed.amount)}`
+                    ? `Terdeteksi: ${parsed.name} · ${formatRupiah(parsed.amount)}`
                     : 'Ketik transaksi di kolom bawah'}
             </span>
           </div>
@@ -1075,6 +1117,9 @@ export function VoiceCaptureSheet({
                 amount: parsed.amount,
                 name: parsed.name,
                 category: parsed.category as CategoryKey,
+                accountId: parsed.accountId,
+                toAccountId:
+                  parsed.type === 'transfer' ? parsed.toAccountId : undefined,
                 note: `Input suara: "${transcript.trim()}"`,
                 banner: `Terisi dari suara: "${transcript.trim()}". Periksa lalu simpan.`,
               });
@@ -1191,7 +1236,7 @@ export function ReceiptScanSheet({
       setPhase('done');
       setStatus(
         amount > 0
-          ? `Terbaca: ${name} Â· ${formatRupiah(amount)}. Periksa lalu pakai ke form.`
+          ? `Terbaca: ${name} · ${formatRupiah(amount)}. Periksa lalu pakai ke form.`
           : `Teks terbaca, tapi nominal belum yakin. Isi nominal manual di bawah.`
       );
     } catch (error) {
@@ -1219,8 +1264,8 @@ export function ReceiptScanSheet({
       amount: finalAmount,
       name: finalName,
       category,
-      note: noteParts.join(' Â· '),
-      banner: `Terisi dari scan struk: ${finalName} â€” ${formatRupiah(finalAmount)}. Periksa lalu simpan.`,
+      note: noteParts.join(' · '),
+      banner: `Terisi dari scan struk: ${finalName} — ${formatRupiah(finalAmount)}. Periksa lalu simpan.`,
     });
   };
 
@@ -1230,15 +1275,15 @@ export function ReceiptScanSheet({
       amount: 0,
       name: '',
       category: 'lainnya',
-      note: 'Scan struk belum terbaca â€” diisi manual',
-      banner: 'Scan belum terbaca â€” lanjut isi transaksi manual.',
+      note: 'Scan struk belum terbaca — diisi manual',
+      banner: 'Scan belum terbaca — lanjut isi transaksi manual.',
     });
   };
 
   return (
     <GlassSheet
       title="Scan Struk"
-      subtitle="ML Kit OCR Â· diproses di perangkat"
+      subtitle="ML Kit OCR · diproses di perangkat"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -1562,7 +1607,7 @@ export function TransactionDetailSheet({
           <div>
             <p className="font-display text-base font-bold text-white">{transaction.name}</p>
             <p className="text-xs text-white/70">
-              {CATEGORY_META[transaction.category].label} Â· {transaction.id}
+              {CATEGORY_META[transaction.category].label} · {transaction.id}
             </p>
           </div>
         </div>
@@ -1580,7 +1625,7 @@ export function TransactionDetailSheet({
                   : 'text-white'
             }`}
           >
-            {isTransfer ? '' : isIncome ? '+' : 'âˆ’'}
+            {isTransfer ? '' : isIncome ? '+' : '−'}
             {formatRupiah(transaction.amount)}
           </p>
         </div>
@@ -1589,7 +1634,7 @@ export function TransactionDetailSheet({
           <div className="flex justify-between border-b border-white/10 pb-2">
             <span className="text-white/65">Tanggal</span>
             <span>
-              {formatGroupDate(transaction.date)} Â· {formatTime(transaction.date)}
+              {formatGroupDate(transaction.date)} · {formatTime(transaction.date)}
             </span>
           </div>
           <div className="flex justify-between border-b border-white/10 pb-2">
@@ -1824,7 +1869,7 @@ export function DebtPaymentSheet({
 
   return (
     <GlassSheet
-      title={`Catat Bayar Â· ${debt.person}`}
+      title={`Catat Bayar · ${debt.person}`}
       subtitle={`Sisa ${formatRupiah(remaining)}`}
       config={config}
       tier={tier}
@@ -1876,7 +1921,7 @@ export function DebtPaymentSheet({
           >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.bank} â€” {a.kind}
+                {a.bank} — {a.kind}
               </option>
             ))}
           </select>
@@ -1949,7 +1994,7 @@ export function BudgetSheet({
   return (
     <GlassSheet
       title="Rencana Budget"
-      subtitle="Alokasi otomatis dari gaji â€” tidak memotong saldo"
+      subtitle="Alokasi otomatis dari gaji — tidak memotong saldo"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -2104,7 +2149,7 @@ export function NotificationInboxSheet({
                   </span>
                   <div>
                     <p className="text-xs font-semibold text-white">
-                      {n.app} Â· {n.title}
+                      {n.app} · {n.title}
                     </p>
                     <p className="text-[10px] text-white/60">{n.time}</p>
                   </div>
@@ -2118,7 +2163,7 @@ export function NotificationInboxSheet({
                   className="flex-1 rounded-xl px-3 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
                   style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
                 >
-                  Catat {n.type === 'income' ? '+' : 'âˆ’'}
+                  Catat {n.type === 'income' ? '+' : '−'}
                   {formatRupiah(n.amount)}
                 </button>
                 <button
@@ -2209,7 +2254,7 @@ export function SubscriptionsSheet({
                   {s.name}
                 </p>
                 <p className="text-[11px] text-white/65 tabular-nums">
-                  {formatRupiah(s.amount)} Â· Tgl {s.dayOfMonth}
+                  {formatRupiah(s.amount)} · Tgl {s.dayOfMonth}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2264,7 +2309,7 @@ export function SubscriptionsSheet({
               type="number"
               min={1}
               max={31}
-              aria-label="Tanggal jatuh tempo (1â€“31)"
+              aria-label="Tanggal jatuh tempo (1–31)"
               value={day}
               onChange={(e) => {
                 setDay(e.target.value);
@@ -2360,7 +2405,7 @@ export function TemplatesSheet({
               <div>
                 <p className="text-sm font-semibold text-white">{t.name}</p>
                 <p className="text-[11px] text-white/65 tabular-nums">
-                  {CATEGORY_META[t.category].label} Â· {formatRupiah(t.amount)}
+                  {CATEGORY_META[t.category].label} · {formatRupiah(t.amount)}
                 </p>
               </div>
               <button
@@ -2549,61 +2594,454 @@ export function AddAccountSheet({
 
 /* ================= CLOUD SYNC SHEET ================= */
 export function CloudSyncSheet({
+  cloud,
   lastSyncLabel,
-  autoSync,
+  backupState,
   config,
   tier,
   onClose,
-  onToggleAuto,
-  onSyncNow,
+  onUpdateCloud,
+  onRestoreData,
+  onNotify,
 }: {
+  cloud: CloudSettings;
   lastSyncLabel: string;
-  autoSync: boolean;
+  backupState: BackupState;
   config: GlassConfig;
   tier: AndroidTier;
   onClose: () => void;
-  onToggleAuto: (v: boolean) => void;
-  onSyncNow: () => void;
+  onUpdateCloud: (patch: Partial<CloudSettings>) => void;
+  onRestoreData: (payload: unknown) => { ok: boolean; transactions: number };
+  onNotify: (message: string) => void;
 }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [backups, setBackups] = useState<DriveBackupFile[]>([]);
+  const [listLoaded, setListLoaded] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState<DriveBackupFile | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+
+  const signedIn = isCloudSignedIn(cloud);
+  const autoSync = cloud.syncMode === 'auto';
+
+  const refreshList = async (tokenOverride?: string) => {
+    const token = tokenOverride || (await ensureAccessToken(cloud));
+    const files = await listBackups(token);
+    setBackups(files);
+    setListLoaded(true);
+    return files;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    if (signedIn && hasActiveSession()) {
+      void (async () => {
+        try {
+          const token = await ensureAccessToken(cloud);
+          const files = await listBackups(token);
+          if (!cancelled) {
+            setBackups(files);
+            setListLoaded(true);
+          }
+        } catch {
+          // Sesi web hanya di memori; daftar bisa dimuat ulang lewat tombol.
+        }
+      })();
+    }
+    return () => {
+      cancelled = true;
+    };
+    // Hanya sekali saat sheet dibuka.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSignIn = async () => {
+    setErrorMsg(null);
+    setBusy('signin');
+    try {
+      const session = await signInWithGoogle({ legacyClientId: cloud.clientId });
+      onUpdateCloud({
+        email: session.user.email,
+        name: session.user.name,
+        photoUrl: session.user.photoUrl,
+      });
+      onNotify(
+        session.user.email
+          ? `Masuk sebagai ${session.user.email}`
+          : 'Berhasil masuk dengan Google'
+      );
+      try {
+        const files = await refreshList(session.token);
+        const latest = files[0];
+        if (latest) {
+          const latestTime = latest.modifiedTime ?? '';
+          if (shouldOfferRestore(latestTime, cloud)) {
+            setConfirmRestore(latest);
+          }
+        }
+      } catch {
+        setListLoaded(false);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal masuk dengan Google. Coba lagi.'
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReloadList = async () => {
+    setErrorMsg(null);
+    setBusy('list');
+    try {
+      await refreshList();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal memuat daftar cadangan.'
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleBackup = async () => {
+    setErrorMsg(null);
+    setBusy('upload');
+    try {
+      const token = await ensureAccessToken(cloud);
+      const uploaded = await uploadCurrentBackup(token, backupState);
+      const nowIso = new Date().toISOString();
+      onUpdateCloud({ lastSyncAt: nowIso });
+      onNotify(`Cadangan tersimpan di Google Drive (${uploaded.name || 'backup'}).`);
+      try {
+        const files = await listBackups(token);
+        setBackups(files);
+        setListLoaded(true);
+      } catch {
+        setBackups((prev) => [
+          { ...uploaded, modifiedTime: uploaded.modifiedTime || nowIso },
+          ...prev,
+        ]);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Cadangan gagal diunggah.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRestore = async (file: DriveBackupFile) => {
+    setErrorMsg(null);
+    setBusy(`restore:${file.id}`);
+    try {
+      const token = await ensureAccessToken(cloud);
+      const content = await downloadBackup(token, file.id);
+      let payload: unknown;
+      try {
+        payload = JSON.parse(content);
+      } catch {
+        throw new Error('File cadangan tidak dapat dibaca (format JSON tidak valid).');
+      }
+      const result = onRestoreData(payload);
+      if (!result.ok) {
+        throw new Error('Isi cadangan tidak dikenali sebagai data ZhKas.');
+      }
+      const latestTime =
+        file.modifiedTime || backups[0]?.modifiedTime || new Date().toISOString();
+      onUpdateCloud({ lastSyncAt: latestTime });
+      setConfirmRestore(null);
+      onNotify(`Data dipulihkan: ${result.transactions} transaksi.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memulihkan data.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDelete = async (file: DriveBackupFile) => {
+    setErrorMsg(null);
+    setBusy(`delete:${file.id}`);
+    try {
+      const token = await ensureAccessToken(cloud);
+      await deleteBackup(token, file.id);
+      setBackups((prev) => prev.filter((item) => item.id !== file.id));
+      setConfirmDelete(null);
+      onNotify('Cadangan di Google Drive dihapus.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus cadangan.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setErrorMsg(null);
+    setBusy('signout');
+    try {
+      await signOutGoogle();
+    } finally {
+      onUpdateCloud({ email: '', name: '', photoUrl: '', syncMode: 'manual' });
+      setBackups([]);
+      setListLoaded(false);
+      setConfirmRestore(null);
+      setConfirmDelete(null);
+      setBusy(null);
+      onNotify('Sudah keluar dari Google. Data lokal tetap tersimpan.');
+    }
+  };
+
+  const latest = backups[0];
+
   return (
     <GlassSheet
       title="Cadangan Google Drive"
-      subtitle="Cadangan lokal tersedia via Ekspor Excel & JSON"
+      subtitle="Masuk dengan Google untuk mencadangkan & memulihkan data"
       config={config}
       tier={tier}
       onClose={onClose}
     >
       <div className="space-y-4">
         <div className="flex items-center gap-3 rounded-2xl border border-white/15 bg-white/8 p-3.5">
-          <Cloud className="h-6 w-6 text-sky-200" />
-          <div>
-            <p className="text-xs font-semibold text-white">Status Cadangan</p>
-            <p className="text-[11px] text-white/70">Terakhir: {lastSyncLabel}</p>
+          {cloud.photoUrl ? (
+            <img
+              src={cloud.photoUrl}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-10 w-10 shrink-0 rounded-full border border-white/20 object-cover"
+            />
+          ) : (
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/10">
+              <Cloud className="h-5 w-5 text-sky-200" />
+            </span>
+          )}
+          <div className="min-w-0">
+            <p className="truncate text-xs font-semibold text-white">
+              {signedIn ? cloud.name || 'Akun Google' : 'Belum terhubung'}
+            </p>
+            <p className="truncate text-[11px] text-white/70">
+              {signedIn ? cloud.email : 'Masuk untuk menyimpan cadangan di Google Drive'}
+            </p>
+            <p className="text-[10px] text-white/55">
+              Terakhir sinkron: {lastSyncLabel}
+            </p>
           </div>
         </div>
 
-        <label className="flex cursor-pointer items-center justify-between text-xs text-white/85">
-          <span>Aktifkan pengingat cadangan otomatis</span>
-          <input
-            type="checkbox"
-            checked={autoSync}
-            onChange={(e) => onToggleAuto(e.target.checked)}
-            className="h-4 w-4 rounded accent-sky-300"
-          />
-        </label>
+        {errorMsg && (
+          <p
+            role="alert"
+            className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-3 py-2 text-[11px] leading-relaxed text-rose-200"
+          >
+            {errorMsg}
+          </p>
+        )}
 
-        <button
-          type="button"
-          onClick={() => {
-            onSyncNow();
-            onClose();
-          }}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-sm font-semibold text-slate-950 transition hover:brightness-110"
-          style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
-        >
-          <RefreshCw className="h-4 w-4" />
-          Tandai Sudah Dicadangkan
-        </button>
+        {!signedIn ? (
+          <>
+            <div className="rounded-2xl border border-white/12 bg-white/5 p-3.5 text-[11px] leading-relaxed text-white/70">
+              ZhKas tidak menyimpan kata sandi Google. Izin hanya untuk folder khusus aplikasi
+              di Google Drive (appDataFolder), dan token akses tidak ditulis ke perangkat.
+              Data lain di Drive Anda tidak dapat diakses.
+            </div>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleSignIn()}
+              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-60"
+              style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
+            >
+              {busy === 'signin' ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <LogIn className="h-4 w-4" />
+              )}
+              {busy === 'signin' ? 'Membuka Google...' : 'Masuk dengan Google'}
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleBackup()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold text-slate-950 transition hover:brightness-105 disabled:opacity-60"
+                style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
+              >
+                {busy === 'upload' ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                {busy === 'upload' ? 'Mengunggah...' : 'Cadangkan Sekarang'}
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null || (listLoaded && !latest)}
+                onClick={() => {
+                  if (latest) setConfirmRestore(latest);
+                  else void handleReloadList();
+                }}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/18 disabled:opacity-50"
+              >
+                {busy === 'list' ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {listLoaded && !latest
+                  ? 'Belum ada cadangan'
+                  : listLoaded
+                    ? 'Pulihkan Terbaru'
+                    : 'Muat Daftar'}
+              </button>
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/12 bg-white/5 px-3.5 py-3 text-xs text-white/85">
+              <span>
+                Cadangkan otomatis
+                <span className="mt-0.5 block text-[10px] leading-relaxed text-white/55">
+                  Unggah perubahan ke Google Drive beberapa detik setelah transaksi atau dompet berubah.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={autoSync}
+                onChange={(e) =>
+                  onUpdateCloud({ syncMode: e.target.checked ? 'auto' : 'manual' })
+                }
+                className="h-4 w-4 shrink-0 rounded accent-sky-300"
+              />
+            </label>
+
+            {confirmRestore && (
+              <div className="rounded-2xl border border-amber-300/30 bg-amber-400/10 p-3.5 text-[11px] leading-relaxed text-amber-100">
+                <p className="font-semibold">Pulihkan data dari cadangan?</p>
+                <p className="mt-1 text-amber-100/85">
+                  {confirmRestore.name} · {formatCloudDate(confirmRestore.modifiedTime)}. Data
+                  lokal saat ini akan diganti dengan isi cadangan ini.
+                </p>
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleRestore(confirmRestore)}
+                    className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-200 px-3 text-[11px] font-bold text-slate-950 disabled:opacity-60"
+                  >
+                    {busy === `restore:${confirmRestore.id}` && (
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    Ya, pulihkan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRestore(null)}
+                    className="inline-flex min-h-[36px] flex-1 items-center justify-center rounded-xl border border-white/20 bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-xs font-semibold text-white">Riwayat cadangan</p>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleReloadList()}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] font-semibold text-white/80 hover:bg-white/16 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${busy === 'list' ? 'animate-spin' : ''}`}
+                  />
+                  Muat ulang
+                </button>
+              </div>
+
+              {!listLoaded ? (
+                <p className="rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-[11px] text-white/65">
+                  Tekan &ldquo;Muat Daftar&rdquo; untuk melihat cadangan yang tersimpan di Google Drive.
+                </p>
+              ) : backups.length === 0 ? (
+                <p className="rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-[11px] text-white/65">
+                  Belum ada cadangan di Google Drive. Tekan &ldquo;Cadangkan Sekarang&rdquo; untuk membuat cadangan pertama.
+                </p>
+              ) : (
+                <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1 no-scrollbar">
+                  {backups.map((file) => (
+                    <div
+                      key={file.id}
+                      className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-white">{file.name}</p>
+                          <p className="text-[10px] text-white/60">
+                            {formatCloudDate(file.modifiedTime)} · {formatCloudSize(file.size)}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => setConfirmRestore(file)}
+                            className="rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[10px] font-semibold text-white hover:bg-white/20 disabled:opacity-50"
+                          >
+                            Pulihkan
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            aria-label={`Hapus cadangan ${file.name}`}
+                            onClick={() => setConfirmDelete(file.id)}
+                            className="rounded-lg border border-rose-300/25 bg-rose-500/10 p-1 text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      {confirmDelete === file.id && (
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-300/25 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-100">
+                          <span>Hapus cadangan ini dari Drive?</span>
+                          <span className="flex gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => void handleDelete(file)}
+                              className="rounded-md bg-rose-200 px-2 py-0.5 font-bold text-slate-950 disabled:opacity-60"
+                            >
+                              Hapus
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className="rounded-md border border-white/20 px-2 py-0.5 font-semibold text-white"
+                            >
+                              Batal
+                            </button>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleSignOut()}
+              className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-2xl border border-white/18 bg-white/6 text-xs font-semibold text-white/85 hover:bg-white/14 disabled:opacity-60"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Keluar dari Google
+            </button>
+          </>
+        )}
       </div>
     </GlassSheet>
   );
@@ -2659,7 +3097,7 @@ export function ImportExcelSheet({
   return (
     <GlassSheet
       title="Impor Excel / CSV"
-      subtitle="Mendukung .xlsx, .xls, dan .csv Â· diproses 100% di perangkat"
+      subtitle=".xlsx, .xls, dan .csv — diproses di perangkat ini"
       config={config}
       tier={tier}
       onClose={onClose}
@@ -2689,7 +3127,8 @@ export function ImportExcelSheet({
               {loading ? 'Membaca spreadsheet...' : fileName || 'Pilih File Excel atau CSV'}
             </p>
             <p className="mt-0.5 text-[11px] text-white/65">
-              Header otomatis: Tanggal, Judul, Tipe, Kategori, Rekening, Nominal, Catatan
+              Format ZhKas (Tanggal, Judul, Tipe, Kategori, Nominal) atau rekap kas lama
+              (Tanggal, Judul, Kategori, Pemasukan, Pengeluaran, Keterangan)
             </p>
           </div>
         </button>
@@ -2717,7 +3156,7 @@ export function ImportExcelSheet({
               </span>
               <span className="text-[11px] text-white/65">
                 Sheet: {parsed.sheetName}
-                {parsed.skippedRows > 0 ? ` Â· ${parsed.skippedRows} dilewati` : ''}
+                {parsed.skippedRows > 0 ? ` · ${parsed.skippedRows} dilewati` : ''}
               </span>
             </div>
 
@@ -2739,7 +3178,7 @@ export function ImportExcelSheet({
               </div>
               <div className="rounded-xl bg-white/6 px-3 py-2">
                 <p className="text-white/65">Pengeluaran</p>
-                <p className="font-bold text-white">âˆ’{formatRupiahCompact(totalExpense)}</p>
+                <p className="font-bold text-white">−{formatRupiahCompact(totalExpense)}</p>
               </div>
             </div>
 
@@ -2752,7 +3191,7 @@ export function ImportExcelSheet({
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-white">{item.name}</p>
                     <p className="text-[10px] text-white/60">
-                      {item.date.slice(0, 10)} Â· {CATEGORY_META[item.category].label}
+                      {item.date.slice(0, 10)} · {CATEGORY_META[item.category].label}
                     </p>
                   </div>
                   <span
@@ -2764,7 +3203,7 @@ export function ImportExcelSheet({
                           : 'text-white'
                     }`}
                   >
-                    {item.type === 'income' ? '+' : item.type === 'transfer' ? '' : 'âˆ’'}
+                    {item.type === 'income' ? '+' : item.type === 'transfer' ? '' : '−'}
                     {formatRupiahCompact(item.amount)}
                   </span>
                 </div>

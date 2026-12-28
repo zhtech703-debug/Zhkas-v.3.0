@@ -3,6 +3,9 @@ include ':capacitor-android'
 project(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')
 
 
+include ':google-drive-auth'
+project(':google-drive-auth').projectDir = new File('../plugins/google-drive-auth/android')
+
 include ':mlkit-ocr'
 project(':mlkit-ocr').projectDir = new File('../plugins/mlkit-ocr/android')
 

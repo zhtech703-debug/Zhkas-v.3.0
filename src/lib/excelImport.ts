@@ -84,7 +84,7 @@ function parseAmount(value: unknown): { value: number; negative: boolean } {
   };
 }
 
-function parseExcelDate(value: unknown): string {
+function parseExcelDateStrict(value: unknown): string | null {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return value.toISOString();
   }
@@ -99,6 +99,7 @@ function parseExcelDate(value: unknown): string {
   }
   if (typeof value === 'string') {
     const s = value.trim();
+    if (!s) return null;
     // DD/MM/YYYY or DD-MM-YYYY
     const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
     if (dmy) {
@@ -108,6 +109,14 @@ function parseExcelDate(value: unknown): string {
       if (year < 100) year += 2000;
       const d = new Date(year, month, day, 9, 0, 0);
       if (!Number.isNaN(d.getTime())) return d.toISOString();
+      return null;
+    }
+    // YYYY-MM-DD
+    const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (ymd) {
+      const d = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 9, 0, 0);
+      if (!Number.isNaN(d.getTime())) return d.toISOString();
+      return null;
     }
     const parsed = new Date(s);
     if (!Number.isNaN(parsed.getTime())) {
@@ -115,7 +124,11 @@ function parseExcelDate(value: unknown): string {
       return parsed.toISOString();
     }
   }
-  return new Date().toISOString();
+  return null;
+}
+
+function parseExcelDate(value: unknown): string {
+  return parseExcelDateStrict(value) ?? new Date().toISOString();
 }
 
 function inferType(rawType: unknown, negativeAmount: boolean, rawCategory: unknown): TransactionType {
@@ -179,6 +192,143 @@ function matchAccountId(rawAcc: unknown, accounts: BankAccount[], fallbackId: st
   return partial?.id ?? fallbackId;
 }
 
+/**
+ * Format rekap kas lama (6 kolom): tanggal, judul, kategori/pos, pemasukan,
+ * pengeluaran, keterangan. Header boleh berada di baris mana pun dalam 30
+ * baris pertama. Tetap 100% diproses di perangkat.
+ */
+const REKAP_HEADER_ALIASES = {
+  date: ['tanggal', 'tgl', 'date'],
+  name: ['judul', 'uraian', 'nama', 'name'],
+  pos: ['kategori', 'pos', 'category'],
+  income: ['pemasukan', 'masuk', 'kredit', 'income'],
+  expense: ['pengeluaran', 'keluar', 'debit', 'expense'],
+  note: ['keterangan', 'catatan', 'note', 'memo'],
+};
+
+const REKAP_HEADER_SCAN_LIMIT = 30;
+const KAS_PATTERN = /^kas operasional(?:\s|$)/i;
+
+function normalizeHeaderToken(value: unknown): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+interface RekapHeader {
+  index: number;
+  columns: {
+    date: number;
+    name: number;
+    pos: number;
+    income: number;
+    expense: number;
+    note: number;
+  };
+}
+
+function findRekapHeader(rows: unknown[][]): RekapHeader | null {
+  let best: (RekapHeader & { score: number }) | null = null;
+  const scanRows = rows.slice(0, REKAP_HEADER_SCAN_LIMIT);
+  for (let index = 0; index < scanRows.length; index += 1) {
+    const row = scanRows[index];
+    if (!Array.isArray(row)) continue;
+    const columns = {
+      date: -1,
+      name: -1,
+      pos: -1,
+      income: -1,
+      expense: -1,
+      note: -1,
+    };
+    for (let cellIndex = 0; cellIndex < row.length; cellIndex += 1) {
+      const key = normalizeHeaderToken(row[cellIndex]);
+      if (!key) continue;
+      const role = Object.entries(REKAP_HEADER_ALIASES).find(
+        ([column, aliases]) =>
+          columns[column as keyof typeof columns] === -1 &&
+          aliases.includes(key)
+      );
+      if (role) columns[role[0] as keyof typeof columns] = cellIndex;
+    }
+    const score = Object.values(columns).filter((value) => value >= 0).length;
+    if (
+      columns.date < 0 ||
+      (columns.income < 0 && columns.expense < 0) ||
+      score < 4
+    ) {
+      continue;
+    }
+    if (!best || score > best.score) {
+      best = { index, columns, score };
+    }
+  }
+  return best ? { index: best.index, columns: best.columns } : null;
+}
+
+function parseRekapRows(
+  rows: unknown[][],
+  header: RekapHeader,
+  accounts: BankAccount[]
+): Omit<ParsedImportResult, 'sheetName'> {
+  const { columns } = header;
+  const cell = (row: unknown[], col: number) =>
+    col >= 0 ? String(row?.[col] ?? '').trim() : '';
+  const kasAccount = accounts.find((a) => KAS_PATTERN.test(a.bank));
+  const accountId = kasAccount?.id ?? accounts[0]?.id ?? 'later';
+  const items: NewTransactionPayload[] = [];
+  let skippedRows = 0;
+
+  for (const row of rows.slice(header.index + 1)) {
+    if (!Array.isArray(row) || !row.some((c) => String(c ?? '').trim() !== '')) {
+      continue;
+    }
+    const date = parseExcelDateStrict(row[columns.date]);
+    const rawName = cell(row, columns.name).slice(0, 60);
+    if (!date || !rawName) {
+      skippedRows += 1;
+      continue;
+    }
+    const pos = cell(row, columns.pos).slice(0, 60);
+    const income =
+      columns.income >= 0 ? Math.abs(parseAmount(row[columns.income]).value) : 0;
+    const expense =
+      columns.expense >= 0 ? Math.abs(parseAmount(row[columns.expense]).value) : 0;
+    if ((income <= 0 && expense <= 0) || (income > 0 && expense > 0)) {
+      skippedRows += 1;
+      continue;
+    }
+    const type: TransactionType = income > 0 ? 'income' : 'expense';
+    const amount = income > 0 ? income : expense;
+    const category = inferCategory(pos, rawName, type);
+    const rawNote = cell(row, columns.note).slice(0, 200);
+    items.push({
+      name: rawName,
+      type,
+      category,
+      amount,
+      accountId,
+      date,
+      note:
+        rawNote ||
+        (type === 'income'
+          ? 'Pemasukan dicatat manual'
+          : 'Pengeluaran dicatat manual'),
+    });
+  }
+
+  const detectedColumns = [
+    columns.date >= 0 && 'Tanggal',
+    columns.name >= 0 && 'Judul',
+    columns.pos >= 0 && 'Kategori',
+    columns.income >= 0 && 'Pemasukan',
+    columns.expense >= 0 && 'Pengeluaran',
+    columns.note >= 0 && 'Keterangan',
+  ].filter(Boolean) as string[];
+
+  return { items, skippedRows, detectedColumns };
+}
+
 export async function parseSpreadsheetFile(
   file: File,
   accounts: BankAccount[]
@@ -207,13 +357,25 @@ export async function parseSpreadsheetFile(
   const colAmount = findColumn(headers, HEADER_ALIASES.amount);
   const colNote = findColumn(headers, HEADER_ALIASES.note);
 
+  // Format rekap kas lama: kolom PEMASUKAN & PENGELUARAN terpisah.
   if (!colAmount) {
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      raw: true,
+      blankrows: true,
+    });
+    const rekapHeader = findRekapHeader(matrix);
+    if (rekapHeader) {
+      const rekap = parseRekapRows(matrix, rekapHeader, accounts);
+      return { ...rekap, sheetName };
+    }
     throw new Error(
-      'Kolom nominal tidak ditemukan. Gunakan header seperti "Nominal", "Jumlah", atau "Amount".'
+      'Kolom nominal tidak ditemukan. Gunakan format ZhKas (Tanggal, Judul, Tipe, Kategori, Nominal) atau format rekap kas (Tanggal, Judul, Kategori, Pemasukan, Pengeluaran, Keterangan).'
     );
   }
 
-  const defaultAccId = accounts[0]?.id ?? 'bca';
+  const defaultAccId = accounts[0]?.id ?? 'later';
   const altAccId = accounts[1]?.id ?? defaultAccId;
   const items: NewTransactionPayload[] = [];
   let skippedRows = 0;

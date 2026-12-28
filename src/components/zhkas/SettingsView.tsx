@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -22,13 +22,14 @@ import {
   FoldMode,
   UserProfile,
 } from '../../data/zhkasData';
-import { formatRupiah } from '../../lib/format';
+import { formatGroupedDigits, formatRupiah } from '../../lib/format';
 import { hashPin, validatePinFormat, verifyPin } from '../../lib/pinHash';
 import {
   ANDROID_TIERS,
   AndroidTier,
   BACKDROP_OPTIONS,
   BackdropId,
+  CustomBackdrop,
   DEFAULT_GLASS_CONFIG,
   GlassConfig,
 } from '../../types/glass';
@@ -62,6 +63,57 @@ interface SettingsViewProps {
   onChangeTier: (tier: AndroidTier) => void;
   backdropId: BackdropId;
   onChangeBackdrop: (id: BackdropId) => void;
+  customBackdrop: CustomBackdrop | null;
+  onChangeCustomBackdrop: (next: CustomBackdrop | null) => void;
+}
+
+function parseIncomeInput(raw: string): number | null {
+  const text = raw.trim();
+  if (!text) return 0;
+  const match = text.match(/^(\d+(?:[.,]\d+)?)\s*(jt|juta|j|rb|ribu|r|k)?$/i);
+  if (!match) return null;
+  const unit = (match[2] || '').toLowerCase();
+  const num = parseFloat(match[1].replace(',', '.'));
+  if (!Number.isFinite(num) || num < 0) return null;
+  const multiplier =
+    unit === 'jt' || unit === 'juta' || unit === 'j'
+      ? 1_000_000
+      : unit === 'rb' || unit === 'ribu' || unit === 'r' || unit === 'k'
+        ? 1_000
+        : 1;
+  return Math.round(num * multiplier);
+}
+
+/** Baca file gambar lalu perkecil bila terlalu besar agar aman disimpan di localStorage. */
+async function fileToPersistedDataUrl(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(file);
+  });
+  const MAX_CHARS = 1_400_000;
+  if (dataUrl.length <= MAX_CHARS) return dataUrl;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Gambar tidak dapat dibuka.'));
+    image.src = dataUrl;
+  });
+  const maxSide = 1600;
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  for (const quality of [0.85, 0.75, 0.65, 0.55, 0.45]) {
+    const out = canvas.toDataURL('image/jpeg', quality);
+    if (out.length <= MAX_CHARS) return out;
+  }
+  return canvas.toDataURL('image/jpeg', 0.4);
 }
 
 const CARD_DESIGN_OPTIONS: { id: CardDesign; label: string; desc: string; swatch: string }[] = [
@@ -104,9 +156,9 @@ const CARD_DESIGN_OPTIONS: { id: CardDesign; label: string; desc: string; swatch
 ];
 
 const FOLD_MODE_OPTIONS: { id: FoldMode; label: string; desc: string }[] = [
-  { id: 'folded', label: 'Lipat (Cover)', desc: 'Fold 7 ~412px' },
-  { id: 'standard', label: 'Standar', desc: 'Responsif otomatis' },
-  { id: 'unfolded', label: 'Terbuka (Dalam)', desc: 'Rail · Fold 7' },
+  { id: 'folded', label: 'Lipat (Cover)', desc: 'Selalu layout ponsel' },
+  { id: 'standard', label: 'Standar', desc: 'Otomatis ikut lebar layar' },
+  { id: 'unfolded', label: 'Terbuka', desc: 'Rail samping layar lebar' },
 ];
 
 export function SettingsView({
@@ -137,8 +189,62 @@ export function SettingsView({
   onChangeTier,
   backdropId,
   onChangeBackdrop,
+  customBackdrop,
+  onChangeCustomBackdrop,
 }: SettingsViewProps) {
+  const [incomeText, setIncomeText] = useState<string>(() =>
+    profile.incomeTarget > 0 ? formatGroupedDigits(String(profile.incomeTarget)) : ''
+  );
+  const [backdropError, setBackdropError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [showAdvancedGlass, setShowAdvancedGlass] = useState(false);
+
+  useEffect(() => {
+    const parsedText = parseIncomeInput(incomeText);
+    if (parsedText !== profile.incomeTarget) {
+      setIncomeText(
+        profile.incomeTarget > 0 ? formatGroupedDigits(String(profile.incomeTarget)) : ''
+      );
+    }
+    // Sengaja hanya menyinkronkan saat nilai profil berubah dari luar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.incomeTarget]);
+
+  const handleIncomeChange = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setIncomeText('');
+      onUpdateProfile({ incomeTarget: 0 });
+      return;
+    }
+    // Angka polos atau sudah berkelompok ribuan: rapikan dengan pemisah ribuan.
+    if (/^[\d.\s]+$/.test(trimmed)) {
+      const digits = trimmed.replace(/\D/g, '').slice(0, 15);
+      setIncomeText(formatGroupedDigits(digits));
+      onUpdateProfile({ incomeTarget: digits ? Number(digits) : 0 });
+      return;
+    }
+    // Dukung singkatan "5jt" / "500rb" / "500k" seperti pencatatan cepat,
+    // termasuk saat pengguna baru mengetik sebagian (mis. "7," atau "7,5j").
+    if (/^\d+(?:[.,]\d*)?\s*(j|jt|juta|r|rb|ribu|k)?$/i.test(trimmed)) {
+      setIncomeText(trimmed);
+      const parsed = parseIncomeInput(trimmed);
+      if (parsed !== null) onUpdateProfile({ incomeTarget: parsed });
+    }
+  };
+
+  const normalizeIncomeText = () => {
+    const parsed = parseIncomeInput(incomeText);
+    if (parsed === null) {
+      setIncomeText(
+        profile.incomeTarget > 0 ? formatGroupedDigits(String(profile.incomeTarget)) : ''
+      );
+      return profile.incomeTarget;
+    }
+    setIncomeText(parsed > 0 ? formatGroupedDigits(String(parsed)) : '');
+    if (parsed !== profile.incomeTarget) onUpdateProfile({ incomeTarget: parsed });
+    return parsed;
+  };
   const [pinPanel, setPinPanel] = useState<null | 'enable' | 'disable'>(null);
   const [pinValue, setPinValue] = useState('');
   const [pinConfirm, setPinConfirm] = useState('');
@@ -241,31 +347,32 @@ export function SettingsView({
             </label>
             <input
               type="text"
-              value={profile.incomeTarget >= 1000000 ? formatRupiah(profile.incomeTarget) : profile.incomeTarget}
-              onChange={(e) => {
-                const raw = e.target.value.replace(/[^\d]/g, ''); // strip non-digits
-                let value = Number(raw);
-                // Support suffixes like "jt" or "rb" like catat quick-entry
-                const jtMatch = e.target.value.match(/(\d+(?:\.\d+)?)\s*jt/i);
-                const rbMatch = e.target.value.match(/(\d+(?:\.\d+)?)\s*rb/i);
-                if (jtMatch) value = parseFloat(jtMatch[1]) * 1_000_000;
-                if (rbMatch) value = parseFloat(rbMatch[1]) * 1_000;
-                // Clamp to reasonable min and step
-                value = Math.max(0, Math.round(value / 500000) * 500000);
-                onUpdateProfile({ incomeTarget: value });
-              }}
+              inputMode="numeric"
+              value={incomeText}
+              onChange={(e) => handleIncomeChange(e.target.value)}
+              onBlur={normalizeIncomeText}
               className="w-full rounded-2xl border border-white/20 bg-white/10 px-3.5 py-2 font-mono text-sm text-white tabular-nums focus:border-white/50 focus:outline-none"
-              placeholder="Contoh: 5000000 atau 5jt atau 5000rb"
+              placeholder="Contoh: 5.000.000 atau 5jt"
             />
+            <p className="mt-1 text-[11px] text-white/65">
+              Tersimpan: {profile.incomeTarget > 0 ? formatRupiah(profile.incomeTarget) : 'Belum diisi'}
+            </p>
           </div>
           <div className="mt-3 sm:col-span-2">
             <button
               type="button"
-              onClick={() => onUpdateProfile({ name: profile.name, incomeTarget: profile.incomeTarget })}
+              onClick={() => {
+                const value = normalizeIncomeText();
+                onUpdateProfile({ name: profile.name, incomeTarget: value });
+                setSavedNotice('Profil dan target gaji tersimpan.');
+              }}
               className="w-full rounded-2xl border border-emerald-400/50 bg-emerald-500/20 px-4 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/30 transition shadow-sm"
             >
               Simpan Profil & Gaji
             </button>
+            {savedNotice && (
+              <p className="mt-2 text-center text-[11px] text-emerald-200">{savedNotice}</p>
+            )}
           </div>
         </div>
 
@@ -293,6 +400,37 @@ export function SettingsView({
 
       {/* Tampilan: Mode Tema, Mode Layar, Aksen, & Kartu */}
       <LiquidGlassSurface config={config} tier={tier} radius={26} className="space-y-5 p-5 text-white">
+        {/* Mode Layar / Fold */}
+        <div>
+          <h2 className="font-display text-sm font-semibold">Mode Layar</h2>
+          <p className="mt-0.5 text-xs text-white/75">
+            Standar mengikuti lebar layar secara otomatis: perangkat lipat yang dibuka langsung memakai
+            tata letak lebar, dan saat dilipat kembali ke tata letak ponsel.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {FOLD_MODE_OPTIONS.map((opt) => {
+              const active = opt.id === foldMode;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeFoldMode(opt.id)}
+                  className={`rounded-2xl border px-3.5 py-2.5 text-left transition-all ${
+                    active
+                      ? 'border-white/60 bg-white/24 text-white'
+                      : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/12'
+                  }`}
+                >
+                  <p className="text-xs font-semibold">{opt.label}</p>
+                  <p className="text-[10px] text-white/70">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="border-t border-white/15 pt-4" />
+
         {/* Theme Mode */}
         <div>
           <h2 className="font-display text-sm font-semibold">Mode Tema</h2>
@@ -518,41 +656,86 @@ export function SettingsView({
           })}
 
           {/* Custom Upload Backdrop Option */}
-          <label className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-dashed border-white/30 bg-white/5 text-left transition-all hover:bg-white/10 hover:border-white/50">
-            <div className="flex h-14 w-full items-center justify-center bg-black/30">
-              <Upload className="h-5 w-5 text-white/70 group-hover:text-white transition" />
-            </div>
-            <div className="bg-black/45 px-2.5 py-1.5">
-              <p className="truncate text-[11px] font-semibold text-white">Unggah Latar...</p>
+          <label className="group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-dashed border-white/30 bg-white/5 text-left transition-all hover:bg-white/10 hover:border-white/50">
+            {customBackdrop ? (
+              <img
+                src={customBackdrop.dataUrl}
+                alt={customBackdrop.label}
+                className="h-14 w-full object-cover"
+              />
+            ) : (
+              <div className="flex h-14 w-full items-center justify-center bg-black/30">
+                <Upload className="h-5 w-5 text-white/70 group-hover:text-white transition" />
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-1 bg-black/45 px-2.5 py-1.5">
+              <p className="truncate text-[11px] font-semibold text-white">
+                {customBackdrop ? customBackdrop.label : 'Unggah Latar...'}
+              </p>
+              {customBackdrop && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Hapus latar unggahan"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setBackdropError(null);
+                    onChangeCustomBackdrop(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setBackdropError(null);
+                      onChangeCustomBackdrop(null);
+                    }
+                  }}
+                  className="shrink-0 rounded-full bg-white/15 px-1.5 text-[10px] font-semibold text-white/85 hover:bg-white/25"
+                >
+                  Hapus
+                </span>
+              )}
             </div>
             <input
               type="file"
               accept="image/*"
               className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
+              onChange={async (e) => {
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                input.value = '';
                 if (!file) return;
-                const reader = new FileReader();
-                reader.onload = (evt) => {
-                  const dataUrl = evt.target?.result as string;
-                  if (dataUrl) {
-                    // Inject or update custom backdrop in BACKDROP_OPTIONS or storage
-                    const customObj: any = {
-                      id: 'custom_upload',
-                      label: file.name.length > 12 ? file.name.slice(0, 10) + '...' : file.name,
-                      src: dataUrl,
-                      location: 'Custom Upload',
-                      recommendedDarkGlass: false,
-                    };
-                    BACKDROP_OPTIONS.push(customObj);
-                    onChangeBackdrop('custom_upload' as any);
-                  }
-                };
-                reader.readAsDataURL(file);
+                setBackdropError(null);
+                try {
+                  const dataUrl = await fileToPersistedDataUrl(file);
+                  const label =
+                    file.name.replace(/\.[^.]+$/, '').slice(0, 18) || 'Latar unggahan';
+                  onChangeCustomBackdrop({ dataUrl, label });
+                  onChangeBackdrop('custom');
+                } catch (err) {
+                  setBackdropError(
+                    err instanceof Error ? err.message : 'Gagal memuat gambar latar.'
+                  );
+                }
               }}
             />
           </label>
         </div>
+        {backdropError && (
+          <p className="mt-2 text-[11px] text-rose-200">{backdropError}</p>
+        )}
+        {customBackdrop && backdropId !== 'custom' && (
+          <button
+            type="button"
+            onClick={() => onChangeBackdrop('custom')}
+            className="mt-2 text-[11px] font-medium text-white/80 underline underline-offset-2 hover:text-white"
+          >
+            Pakai latar unggahan ({customBackdrop.label})
+          </button>
+        )}
+        <p className="mt-2 text-[11px] text-white/60">
+          Latar unggahan disimpan di perangkat ini dan tetap aktif setelah aplikasi ditutup.
+        </p>
 
         {/* Collapsible Advanced Optics */}
         <div className="mt-4 border-t border-white/15 pt-3">
@@ -724,24 +907,43 @@ export function SettingsView({
             {
               label: 'Sembunyikan nominal saat baru dibuka',
               checked: settings.hideOnOpen,
+              desc: '',
               onChange: (v: boolean) => onUpdateSettings({ hideOnOpen: v }),
             },
             {
               label: 'Cadangkan otomatis ke Google Drive',
               checked: settings.autoSync,
-              onChange: (v: boolean) => onUpdateSettings({ autoSync: v }),
+              desc: settings.cloud?.email
+                ? `Terhubung sebagai ${settings.cloud.email}`
+                : 'Masuk dengan Google dulu lewat menu Cadangan Drive.',
+              onChange: (v: boolean) => {
+                onUpdateSettings({
+                  autoSync: v,
+                  cloud: {
+                    ...settings.cloud,
+                    syncMode: v ? 'auto' : 'manual',
+                  },
+                });
+              },
             },
           ].map((row) => (
             <label
               key={row.label}
-              className="flex cursor-pointer items-center justify-between py-2.5"
+              className="flex cursor-pointer items-center justify-between gap-3 py-2.5"
             >
-              <span className="text-white/85">{row.label}</span>
+              <span className="text-white/85">
+                {row.label}
+                {row.desc && (
+                  <span className="mt-0.5 block text-[10px] leading-relaxed text-white/55">
+                    {row.desc}
+                  </span>
+                )}
+              </span>
               <input
                 type="checkbox"
                 checked={row.checked}
                 onChange={(e) => row.onChange(e.target.checked)}
-                className="h-4 w-4 rounded accent-white"
+                className="h-4 w-4 shrink-0 rounded accent-white"
               />
             </label>
           ))}

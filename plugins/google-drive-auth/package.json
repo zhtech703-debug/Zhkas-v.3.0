@@ -1,0 +1,10 @@
+{
+  "name": "google-drive-auth",
+  "version": "1.0.0",
+  "description": "Native Google sign-in for ZhKas via AuthorizationClient: system Google account dialog plus a drive.appdata access token, so beginners sign in with one tap instead of pasting an OAuth Client ID.",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  }
+}

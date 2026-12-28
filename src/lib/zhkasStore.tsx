@@ -5,12 +5,15 @@ import {
   BUDGET_CATEGORY_KEYS,
   BudgetCategoryKey,
   CategoryKey,
+  CloudSettings,
   DebtDirection,
   DebtItem,
   DEFAULT_BUDGETS,
+  DEFAULT_CLOUD_SETTINGS,
   DEFAULT_PROFILE,
   DEFAULT_SETTINGS,
   INITIAL_ACCOUNTS,
+  LEGACY_DEMO_ACCOUNTS,
   NotificationCandidate,
   PosTemplate,
   SubscriptionItem,
@@ -18,6 +21,7 @@ import {
   TransactionType,
   UserProfile,
 } from '../data/zhkasData';
+import { BackupState, formatCloudDate } from './cloud';
 import { sameLocalDay } from './format';
 
 const STORAGE_KEY = 'zhkas_app_state_v1';
@@ -52,23 +56,52 @@ function createInitialState(): PersistedState {
   };
 }
 
+function isLegacyDemoAccount(account: BankAccount): boolean {
+  return LEGACY_DEMO_ACCOUNTS.some(
+    (demo) => demo.id === account.id && demo.bank === account.bank
+  );
+}
+
+/** Buang dompet demo lama yang tidak dipakai transaksi apa pun. */
+function stripLegacyDemoAccounts(
+  accounts: BankAccount[],
+  transactions: TransactionItem[]
+): BankAccount[] {
+  const usedIds = new Set<string>();
+  for (const tx of transactions) {
+    if (tx.accountId) usedIds.add(tx.accountId);
+    if (tx.toAccountId) usedIds.add(tx.toAccountId);
+  }
+  return accounts.filter((acc) => !isLegacyDemoAccount(acc) || usedIds.has(acc.id));
+}
+
 function loadState(): PersistedState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (Array.isArray(parsed.transactions) && parsed.budgets && parsed.profile) {
-        const settings: AppSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
+        const mergedSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
+        const cloud: CloudSettings = {
+          ...DEFAULT_CLOUD_SETTINGS,
+          ...(parsed.settings?.cloud ?? {}),
+        };
+        const settings: AppSettings = {
+          ...mergedSettings,
+          cloud,
+          autoSync: cloud.syncMode === 'auto',
+          lastSyncLabel: cloud.lastSyncAt
+            ? formatCloudDate(cloud.lastSyncAt)
+            : mergedSettings.lastSyncLabel,
+        };
         // State lama bisa menyimpan appLock tanpa PIN (toggle lama tidak berfungsi).
         // Jangan kunci pengguna tanpa PIN yang valid.
         if (settings.appLock && !settings.appLockPinHash) {
           settings.appLock = false;
         }
+        const storedAccounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
         return {
-          accounts:
-            Array.isArray(parsed.accounts) && parsed.accounts.length > 0
-              ? parsed.accounts
-              : INITIAL_ACCOUNTS.map((a) => ({ ...a })),
+          accounts: stripLegacyDemoAccounts(storedAccounts, parsed.transactions),
           transactions: parsed.transactions,
           debts: Array.isArray(parsed.debts) ? parsed.debts : [],
           templates: Array.isArray(parsed.templates) ? parsed.templates : [],
@@ -477,10 +510,14 @@ export function useZhKasStore() {
   }, []);
 
   const settleDebt = useCallback(
-    (id: string, payAmount: number, syncCash = true, accountId = 'bca') => {
+    (id: string, payAmount: number, syncCash = true, accountId?: string) => {
       setState((prev) => {
         const target = prev.debts.find((d) => d.id === id);
         if (!target) return prev;
+        const effectiveAccountId =
+          accountId && prev.accounts.some((a) => a.id === accountId)
+            ? accountId
+            : (prev.accounts[0]?.id ?? 'later');
         const remaining = Math.max(0, target.amount - target.paidAmount);
         const actualPay = Math.min(remaining, Math.max(0, Math.round(payAmount)));
         if (actualPay === 0) return prev;
@@ -501,7 +538,7 @@ export function useZhKasStore() {
             type: target.direction === 'piutang' ? 'income' : 'expense',
             category: target.direction === 'piutang' ? 'pemasukan' : 'hutang',
             amount: actualPay,
-            accountId,
+            accountId: effectiveAccountId,
             debtId: target.id,
             date: new Date().toISOString(),
             note: target.note || 'Sinkron otomatis dari tab Pinjaman',
@@ -658,25 +695,94 @@ export function useZhKasStore() {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setState((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }));
+    setState((prev) => {
+      const cloud = patch.cloud
+        ? { ...DEFAULT_CLOUD_SETTINGS, ...prev.settings.cloud, ...patch.cloud }
+        : {
+            ...DEFAULT_CLOUD_SETTINGS,
+            ...prev.settings.cloud,
+            ...(patch.autoSync !== undefined
+              ? { syncMode: (patch.autoSync ? 'auto' : 'manual') as CloudSettings['syncMode'] }
+              : {}),
+          };
+      const next: AppSettings = {
+        ...prev.settings,
+        ...patch,
+        cloud,
+        autoSync: cloud.syncMode === 'auto',
+        lastSyncLabel: cloud.lastSyncAt
+          ? formatCloudDate(cloud.lastSyncAt)
+          : prev.settings.lastSyncLabel,
+      };
+      return { ...prev, settings: next };
+    });
   }, []);
 
-  const simulateCloudSync = useCallback(() => {
-    const time = new Date().toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-    }).replace('.', ':');
-    setState((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        lastSyncLabel: `Hari ini · ${time}`,
-      },
-    }));
+  /** Perbarui profil Google + status sinkron tanpa menyimpan access token. */
+  const updateCloudSettings = useCallback((patch: Partial<CloudSettings>) => {
+    setState((prev) => {
+      const cloud: CloudSettings = {
+        ...DEFAULT_CLOUD_SETTINGS,
+        ...prev.settings.cloud,
+        ...patch,
+      };
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          cloud,
+          autoSync: cloud.syncMode === 'auto',
+          lastSyncLabel: cloud.lastSyncAt
+            ? formatCloudDate(cloud.lastSyncAt)
+            : cloud.email
+              ? prev.settings.lastSyncLabel
+              : 'Belum pernah',
+        },
+      };
+    });
   }, []);
+
+  /** Pulihkan data dari backup Google Drive (format JSON ZhKas). */
+  const restoreCloudData = useCallback(
+    (payload: unknown): { ok: boolean; transactions: number } => {
+      const p = payload as Partial<PersistedState> | null;
+      if (
+        !p ||
+        typeof p !== 'object' ||
+        !Array.isArray(p.transactions) ||
+        !Array.isArray(p.accounts)
+      ) {
+        return { ok: false, transactions: 0 };
+      }
+      setState((prev) => {
+        const cloud = prev.settings.cloud;
+        const restoredSettings: AppSettings = {
+          ...DEFAULT_SETTINGS,
+          ...(p.settings ?? {}),
+          cloud,
+          autoSync: cloud.syncMode === 'auto',
+        };
+        if (restoredSettings.appLock && !restoredSettings.appLockPinHash) {
+          restoredSettings.appLock = false;
+        }
+        return {
+          accounts: stripLegacyDemoAccounts(p.accounts ?? [], p.transactions ?? []),
+          transactions: sortTx(p.transactions ?? []),
+          debts: Array.isArray(p.debts) ? p.debts : [],
+          templates: Array.isArray(p.templates) ? p.templates : [],
+          subscriptions: Array.isArray(p.subscriptions) ? p.subscriptions : [],
+          notifications: Array.isArray(p.notifications) ? p.notifications : [],
+          blockedOtp: typeof p.blockedOtp === 'number' ? p.blockedOtp : 0,
+          budgets: { ...DEFAULT_BUDGETS, ...(p.budgets ?? {}) },
+          profile: { ...DEFAULT_PROFILE, ...(p.profile ?? {}) },
+          settings: restoredSettings,
+          hideBalance: false,
+        };
+      });
+      return { ok: true, transactions: p.transactions.length };
+    },
+    []
+  );
 
   const toggleHideBalance = useCallback(() => {
     setState((prev) => ({ ...prev, hideBalance: !prev.hideBalance }));
@@ -685,6 +791,8 @@ export function useZhKasStore() {
   const resetAllData = useCallback(() => {
     setState(createInitialState());
   }, []);
+
+  const getBackupState = useCallback((): BackupState => ({ ...state }), [state]);
 
   const exportJsonBackup = useCallback(() => {
     const payload = JSON.stringify(
@@ -765,7 +873,9 @@ export function useZhKasStore() {
     applyBudgetPreset503020,
     updateProfile,
     updateSettings,
-    simulateCloudSync,
+    updateCloudSettings,
+    restoreCloudData,
+    getBackupState,
     toggleHideBalance,
     resetAllData,
     exportJsonBackup,

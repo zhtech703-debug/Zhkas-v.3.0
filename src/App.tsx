@@ -37,6 +37,7 @@ import {
   VoiceCaptureSheet,
 } from './components/zhkas/ZhKasSheets';
 import { exportExcelTransactions } from './lib/excelImport';
+import { ensureAccessToken, uploadCurrentBackup } from './lib/cloud';
 import {
   ACCENT_PRESETS,
   AccentId,
@@ -54,6 +55,7 @@ import {
   AndroidTier,
   BACKDROP_OPTIONS,
   BackdropId,
+  CustomBackdrop,
   DEFAULT_GLASS_CONFIG,
   GlassConfig,
 } from './types/glass';
@@ -74,10 +76,21 @@ interface StoredPrefs {
   config: GlassConfig;
   tier: AndroidTier;
   backdropId: BackdropId;
+  customBackdrop: CustomBackdrop | null;
   cardDesign: CardDesign;
   accentId: AccentId;
   foldMode: FoldMode;
   themeMode: ThemeMode;
+}
+
+function normalizeCustomBackdrop(value: unknown): CustomBackdrop | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Partial<CustomBackdrop>;
+  if (typeof v.dataUrl !== 'string' || !v.dataUrl.startsWith('data:image/')) return null;
+  return {
+    dataUrl: v.dataUrl,
+    label: typeof v.label === 'string' && v.label.trim() ? v.label.trim() : 'Latar unggahan',
+  };
 }
 
 function loadPrefs(): StoredPrefs {
@@ -85,10 +98,20 @@ function loadPrefs(): StoredPrefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredPrefs>;
+      const customBackdrop = normalizeCustomBackdrop(parsed.customBackdrop);
+      const builtInIds = BACKDROP_OPTIONS.map((b) => b.id);
+      let backdropId: BackdropId =
+        parsed.backdropId && builtInIds.includes(parsed.backdropId)
+          ? parsed.backdropId
+          : parsed.backdropId === 'custom' && customBackdrop
+            ? 'custom'
+            : 'mountains';
+      if (backdropId === 'custom' && !customBackdrop) backdropId = 'mountains';
       return {
         config: { ...DEFAULT_GLASS_CONFIG, ...(parsed.config ?? {}) },
         tier: parsed.tier ?? 'android13+',
-        backdropId: parsed.backdropId ?? 'mountains',
+        backdropId,
+        customBackdrop,
         cardDesign: parsed.cardDesign ?? 'kaca',
         accentId: parsed.accentId ?? 'glacier',
         foldMode: parsed.foldMode ?? 'standard',
@@ -102,6 +125,7 @@ function loadPrefs(): StoredPrefs {
     config: { ...DEFAULT_GLASS_CONFIG },
     tier: 'android13+',
     backdropId: 'mountains',
+    customBackdrop: null,
     cardDesign: 'kaca',
     accentId: 'glacier',
     foldMode: 'standard',
@@ -122,6 +146,9 @@ export default function App() {
   const [glassConfig, setGlassConfig] = useState<GlassConfig>(initialPrefs.config);
   const [tier, setTier] = useState<AndroidTier>(initialPrefs.tier);
   const [backdropId, setBackdropId] = useState<BackdropId>(initialPrefs.backdropId);
+  const [customBackdrop, setCustomBackdrop] = useState<CustomBackdrop | null>(
+    initialPrefs.customBackdrop
+  );
   const [cardDesign, setCardDesign] = useState<CardDesign>(initialPrefs.cardDesign);
   const [accentId, setAccentId] = useState<AccentId>(initialPrefs.accentId);
   const [foldMode, setFoldMode] = useState<FoldMode>(initialPrefs.foldMode);
@@ -135,6 +162,7 @@ export default function App() {
           config: glassConfig,
           tier,
           backdropId,
+          customBackdrop,
           cardDesign,
           accentId,
           foldMode,
@@ -142,9 +170,80 @@ export default function App() {
         })
       );
     } catch {
-      // Ignore quota errors
+      // Kuota localStorage penuh: coba simpan tanpa latar unggahan agar setelan lain tetap aman.
+      try {
+        localStorage.setItem(
+          PREFS_KEY,
+          JSON.stringify({
+            config: glassConfig,
+            tier,
+            backdropId: backdropId === 'custom' ? 'mountains' : backdropId,
+            customBackdrop: null,
+            cardDesign,
+            accentId,
+            foldMode,
+            themeMode,
+          })
+        );
+      } catch {
+        // Abaikan kegagalan kuota penyimpanan.
+      }
     }
-  }, [glassConfig, tier, backdropId, cardDesign, accentId, foldMode, themeMode]);
+  }, [glassConfig, tier, backdropId, customBackdrop, cardDesign, accentId, foldMode, themeMode]);
+
+  // Mode layar otomatis: "standar"/responsif mengikuti lebar layar (Fold terbuka
+  // >= 720px memakai layout terbuka dengan rail samping, terlipat memakai layout ponsel).
+  const [isWideViewport, setIsWideViewport] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.matchMedia('(min-width: 720px)').matches
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 720px)');
+    const sync = () => setIsWideViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    window.addEventListener('resize', sync);
+    window.addEventListener('orientationchange', sync);
+    return () => {
+      mq.removeEventListener('change', sync);
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('orientationchange', sync);
+    };
+  }, []);
+
+  // Sinkron otomatis senyap ke Google Drive saat mode "otomatis" aktif dan
+  // pengguna sudah pernah masuk. Kegagalan tidak mengganggu pemakaian lokal.
+  const autoSyncEmail = store.settings.cloud?.email ?? '';
+  const autoSyncMode = store.settings.cloud?.syncMode ?? 'manual';
+  const autoSyncAccounts = store.accounts;
+  const autoSyncTransactions = store.transactions;
+  const autoSyncDebts = store.debts;
+  const autoSyncBudgets = store.budgets;
+  const autoSyncProfile = store.profile;
+  useEffect(() => {
+    if (autoSyncMode !== 'auto' || !autoSyncEmail) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const token = await ensureAccessToken(store.settings.cloud);
+          await uploadCurrentBackup(token, store.getBackupState());
+          store.updateCloudSettings({ lastSyncAt: new Date().toISOString() });
+        } catch {
+          // Sinkron senyap gagal (offline/token kedaluwarsa): data lokal tetap aman.
+        }
+      })();
+    }, 4000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    autoSyncMode,
+    autoSyncEmail,
+    autoSyncAccounts,
+    autoSyncTransactions,
+    autoSyncDebts,
+    autoSyncBudgets,
+    autoSyncProfile,
+  ]);
 
   // Modal Sheet States
   const [addTxState, setAddTxState] = useState<{
@@ -193,10 +292,18 @@ export default function App() {
     };
   }, []);
 
-  const currentBackdrop = useMemo(
-    () => BACKDROP_OPTIONS.find((b) => b.id === backdropId) ?? BACKDROP_OPTIONS[0],
-    [backdropId]
-  );
+  const currentBackdrop = useMemo(() => {
+    if (backdropId === 'custom' && customBackdrop) {
+      return {
+        id: 'custom' as BackdropId,
+        label: customBackdrop.label,
+        location: 'Latar unggahan',
+        src: customBackdrop.dataUrl,
+        recommendedDarkGlass: false,
+      };
+    }
+    return BACKDROP_OPTIONS.find((b) => b.id === backdropId) ?? BACKDROP_OPTIONS[0];
+  }, [backdropId, customBackdrop]);
 
   const currentAccent = useMemo(
     () => ACCENT_PRESETS.find((a) => a.id === accentId) ?? ACCENT_PRESETS[0],
@@ -277,8 +384,10 @@ export default function App() {
     setActiveTab('activity');
   }, []);
 
-  const isFolded = foldMode === 'folded';
-  const isUnfolded = foldMode === 'unfolded';
+  const effectiveFoldMode: FoldMode =
+    foldMode === 'standard' ? (isWideViewport ? 'unfolded' : 'folded') : foldMode;
+  const isFolded = effectiveFoldMode === 'folded';
+  const isUnfolded = effectiveFoldMode === 'unfolded';
 
   if (!appUnlocked && store.settings.appLock && store.settings.appLockPinHash) {
     return (
@@ -310,11 +419,7 @@ export default function App() {
 
         {/* Fixed photographic GlassSource or adaptive gradient backdrop */}
         <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
-          {backdropId === 'aurora' ||
-          backdropId === 'ocean' ||
-          backdropId === 'sage_mist' ||
-          backdropId === 'sunset' ||
-          backdropId === 'minimal' ? (
+          {!currentBackdrop.src ? (
             <div
               className="h-full w-full transition-colors duration-500"
               style={
@@ -767,6 +872,11 @@ export default function App() {
                 onChangeTier={setTier}
                 backdropId={backdropId}
                 onChangeBackdrop={setBackdropId}
+                customBackdrop={customBackdrop}
+                onChangeCustomBackdrop={(next) => {
+                  setCustomBackdrop(next);
+                  if (next) setBackdropId('custom');
+                }}
               />
             )}
           </main>
@@ -1059,16 +1169,15 @@ export default function App() {
 
       {activeSheet === 'cloud' && (
         <CloudSyncSheet
+          cloud={store.settings.cloud}
           lastSyncLabel={store.settings.lastSyncLabel}
-          autoSync={store.settings.autoSync}
+          backupState={store.getBackupState()}
           config={glassConfig}
           tier={tier}
           onClose={() => setActiveSheet(null)}
-          onToggleAuto={(v) => store.updateSettings({ autoSync: v })}
-          onSyncNow={() => {
-            store.simulateCloudSync();
-            showToast('Status cadangan diperbarui');
-          }}
+          onUpdateCloud={store.updateCloudSettings}
+          onRestoreData={store.restoreCloudData}
+          onNotify={(msg) => showToast(msg)}
         />
       )}
 

@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Credential Manager dan AuthorizationClient tidak membutuhkan
+         activity/provider tambahan dari plugin ini. -->
+</manifest>

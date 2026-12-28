@@ -8,7 +8,13 @@ export type BackdropId =
   | 'minimal'
   | 'mountains'
   | 'dune'
-  | 'leaf';
+  | 'leaf'
+  | 'custom';
+
+export interface CustomBackdrop {
+  dataUrl: string;
+  label: string;
+}
 
 export interface GlassConfig {
   frost: number;       // 0 - 12 dp
