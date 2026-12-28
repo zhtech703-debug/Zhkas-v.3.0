@@ -2126,24 +2126,23 @@ export function NotificationInboxSheet({
   } | null>(null);
 
   useEffect(() => {
-    void getNotificationCaptureStatus().then(setStatus);
-  }, []);
+    void getNotificationCaptureStatus().then((s) => {
+      setStatus(s);
+      // Saat sheet dibuka dan capture aktif, muat notifikasi tertunda segera
+      if (s.captureEnabled) {
+        void onLoadPending?.();
+      }
+    });
+  }, [onLoadPending]);
 
   const handleToggle = async (val: boolean) => {
     const next = await setNotificationCaptureEnabled(val);
     setStatus(next);
-    // Saat capture diaktifkan, segera muat notifikasi tertunda
+    // Saat capture diaktifkan dari dalam sheet, muat notifikasi tertunda segera
     if (val) {
       void onLoadPending?.();
     }
   };
-
-  // Muat notifikasi tertunda saat sheet dibuka dan capture aktif
-  useEffect(() => {
-    if (status?.captureEnabled) {
-      void onLoadPending?.();
-    }
-  }, [status?.captureEnabled, onLoadPending]);
 
   return (
     <GlassSheet
