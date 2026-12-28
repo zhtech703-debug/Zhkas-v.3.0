@@ -3,11 +3,17 @@ include ':capacitor-android'
 project(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')
 
 
+include ':capacitor-app'
+project(':capacitor-app').projectDir = new File('../node_modules/@capacitor/app/android')
+
 include ':google-drive-auth'
 project(':google-drive-auth').projectDir = new File('../plugins/google-drive-auth/android')
 
 include ':mlkit-ocr'
 project(':mlkit-ocr').projectDir = new File('../plugins/mlkit-ocr/android')
+
+include ':notification-capture'
+project(':notification-capture').projectDir = new File('../plugins/notification-capture/android')
 
 include ':speech-input'
 project(':speech-input').projectDir = new File('../plugins/speech-input/android')

@@ -53,6 +53,11 @@ import {
   parseSpreadsheetFile,
 } from '../../lib/excelImport';
 import {
+  getNotificationCaptureStatus,
+  openNotificationListenerSettings,
+  setNotificationCaptureEnabled,
+} from '../../lib/notificationCapture';
+import {
   NewAccountPayload,
   NewDebtPayload,
   NewTransactionPayload,
@@ -2111,6 +2116,22 @@ export function NotificationInboxSheet({
   onRecord: (id: string) => void;
   onDismiss: (id: string) => void;
 }) {
+  const isLight = useThemeMode() === 'light';
+  const [status, setStatus] = useState<{
+    supported: boolean;
+    enabled: boolean;
+    captureEnabled: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    void getNotificationCaptureStatus().then(setStatus);
+  }, []);
+
+  const handleToggle = async (val: boolean) => {
+    const next = await setNotificationCaptureEnabled(val);
+    setStatus(next);
+  };
+
   return (
     <GlassSheet
       title="Kotak Notifikasi"
@@ -2123,7 +2144,43 @@ export function NotificationInboxSheet({
       tier={tier}
       onClose={onClose}
     >
-      <div className="space-y-3">
+      <div className="space-y-4">
+        {/* Android Native Control */}
+        {status?.supported && (
+          <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-white">Deteksi Otomatis</p>
+                <p className="mt-0.5 text-[10px] leading-relaxed text-white/55">
+                  Baca notifikasi bank & e-wallet untuk mencatat transaksi lebih cepat.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={status.captureEnabled}
+                onChange={(e) => handleToggle(e.target.checked)}
+                className="h-4 w-4 shrink-0 rounded accent-white"
+              />
+            </div>
+
+            {status.captureEnabled && !status.enabled && (
+              <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
+                <p className="text-[10px] leading-relaxed text-amber-200/90">
+                  Izin sistem diperlukan agar ZhKas bisa membaca notifikasi. Pilih &ldquo;ZhKas
+                  Notification Capture&rdquo; di halaman berikutnya.
+                </p>
+                <button
+                  type="button"
+                  onClick={openNotificationListenerSettings}
+                  className="inline-flex min-h-[32px] w-full items-center justify-center rounded-xl bg-amber-400/20 px-3 text-[10px] font-bold text-amber-100 transition hover:bg-amber-400/30"
+                >
+                  Buka Pengaturan Izin
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex items-center gap-2 rounded-2xl border border-emerald-400/25 bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-100">
           <ShieldCheck className="h-4 w-4 shrink-0" />
           <span>Hanya notifikasi transaksi yang ditampilkan di sini.</span>

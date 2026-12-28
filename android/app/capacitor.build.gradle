@@ -8,8 +8,10 @@ android {
 }
 
 dependencies {
+    implementation project(':capacitor-app')
     implementation project(':google-drive-auth')
     implementation project(':mlkit-ocr')
+    implementation project(':notification-capture')
     implementation project(':speech-input')
 
 }

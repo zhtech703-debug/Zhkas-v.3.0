@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Bell, Check, Moon, RotateCcw, Settings, Sun } from 'lucide-react';
 import {
   DraggableLiquidNavbar,
@@ -269,6 +270,45 @@ export default function App() {
     | 'data'
     | 'importExcel'
   >(null);
+
+  // Tombol kembali (gesture/back) Android: tutup sheet/modal berturut-turut,
+  // baru keluar aplikasi bila sudah di layar utama.
+  useEffect(() => {
+    if (!CapacitorApp) return;
+    let unsub: (() => void) | null = null;
+    CapacitorApp.addListener('backButton', () => {
+      // 1. Tutup sheet aktif
+      if (activeSheet) {
+        setActiveSheet(null);
+        return;
+      }
+      // 2. Tutup form/detail transaksi aktif
+      if (addTxState) {
+        setAddTxState(null);
+        return;
+      }
+      if (selectedTx) {
+        setSelectedTx(null);
+        return;
+      }
+      if (debtSheetState) {
+        setDebtSheetState(null);
+        return;
+      }
+      if (payDebtTarget) {
+        setPayDebtTarget(null);
+        return;
+      }
+      // 3. Sudah di root: keluar aplikasi
+      void CapacitorApp.exitApp();
+    }).then((sub) => {
+      unsub = () => sub.remove?.();
+    });
+    return () => {
+      unsub?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSheet, addTxState, selectedTx, debtSheetState, payDebtTarget]);
 
   // Toast with optional Undo action
   const [toastState, setToastState] = useState<{ msg: string; onUndo?: () => void } | null>(null);

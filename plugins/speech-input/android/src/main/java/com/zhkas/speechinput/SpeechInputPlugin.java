@@ -117,6 +117,8 @@ public class SpeechInputPlugin extends Plugin implements RecognitionListener {
                 }
                 pendingCall = call;
                 finished = false;
+                speechEnded = false;
+                endOfSpeechTime = 0;
                 recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
                 recognizer.setRecognitionListener(this);
 
@@ -215,13 +217,38 @@ public class SpeechInputPlugin extends Plugin implements RecognitionListener {
 
     @Override
     public void onEndOfSpeech() {
-        if (!finished && pendingCall != null) {
-            finishWithError(
-                "Tidak ada suara yang dikenali. Coba lagi atau ketik manual.",
-                "NO_SPEECH"
-            );
-        }
+        // Jangan segera reject di sini. onResults (sukses) atau onError (gagal)
+        // masih akan dipanggil sistem setelah bicara berakhir. Reject di sini
+        // akan membersihkan pendingCall sebelum onResults terkirim, sehingga
+        // hasil suara selalu hilang ("tidak ada suara yang dikenali").
+        speechEnded = true;
+        startEndOfSpeechWatchdog();
     }
+
+    private boolean speechEnded = false;
+    private long endOfSpeechTime = 0;
+
+    private void startEndOfSpeechWatchdog() {
+        endOfSpeechTime = System.currentTimeMillis();
+        mainHandler.removeCallbacks(endOfSpeechWatchdog);
+        mainHandler.postDelayed(endOfSpeechWatchdog, 2500);
+    }
+
+    private final Runnable endOfSpeechWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (finished) return;
+            if (!speechEnded) return;
+            long elapsed = System.currentTimeMillis() - endOfSpeechTime;
+            if (elapsed >= 2500) {
+                // Tidak ada onResults/onError setelah bicara berakhir → anggap tidak ada suara
+                finishWithError(
+                    "Tidak ada suara yang dikenali. Coba lagi atau ketik manual.",
+                    "NO_SPEECH"
+                );
+            }
+        }
+    };
 
     @Override
     public void onPartialResults(Bundle partialResults) {

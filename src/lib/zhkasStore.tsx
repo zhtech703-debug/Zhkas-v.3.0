@@ -23,6 +23,7 @@ import {
 } from '../data/zhkasData';
 import { BackupState, formatCloudDate } from './cloud';
 import { sameLocalDay } from './format';
+import { getPendingNotificationItems } from './notificationCapture';
 
 const STORAGE_KEY = 'zhkas_app_state_v1';
 
@@ -655,6 +656,46 @@ export function useZhKasStore() {
     }));
   }, []);
 
+  const loadPendingNotifications = useCallback(async () => {
+    const items = await getPendingNotificationItems();
+    if (items.length === 0) return;
+    const now = new Date();
+    const additions: NotificationCandidate[] = [];
+    const existingIds = new Set(state.notifications.map((n) => n.id));
+    for (const it of items) {
+      if (existingIds.has(it.id)) continue;
+      const d = new Date(it.postedAt || now.getTime());
+      const body = (it.text || it.title || '').trim();
+      const name = (it.title || it.packageName || 'Notifikasi').trim();
+      const lower = `${name} ${body}`.toLowerCase();
+      const type = /\b(masuk|kredit|setor|transfer masuk|pemasukan|saldo bertambah)\b/.test(lower)
+        ? 'income'
+        : 'expense';
+      const amount = Math.max(0, parseInt(String(it.text || '').replace(/\D/g, ''), 10) || 0);
+      const acct = state.accounts.find((a) => lower.includes(a.bank.toLowerCase()));
+      const letter = name.charAt(0).toUpperCase();
+      additions.push({
+        id: it.id,
+        app: it.packageName,
+        letter,
+        color: '#3B82F6',
+        title: name,
+        time: new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(d),
+        text: body,
+        amount,
+        type,
+        category: 'lainnya',
+        accountId: acct?.id ?? '',
+      });
+      existingIds.add(it.id);
+    }
+    if (additions.length === 0) return;
+    setState((prev) => ({
+      ...prev,
+      notifications: [...additions, ...prev.notifications],
+    }));
+  }, [state.accounts, state.notifications]);
+
   const updateBudget = useCallback((category: BudgetCategoryKey, amount: number) => {
     setState((prev) => ({
       ...prev,
@@ -869,6 +910,7 @@ export function useZhKasStore() {
     restoreSubscription,
     recordNotificationAsTx,
     dismissNotification,
+    loadPendingNotifications,
     updateBudget,
     applyBudgetPreset503020,
     updateProfile,
