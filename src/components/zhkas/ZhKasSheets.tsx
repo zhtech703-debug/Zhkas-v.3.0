@@ -181,6 +181,7 @@ function GlassSheet({
           themeMode={themeMode}
           radius={30}
           interactive={false}
+          allowOverflow
           className="max-h-[90vh] overflow-y-auto rounded-b-none p-5 text-white no-scrollbar sm:rounded-b-[30px]"
         >
           {/* Drag-to-dismiss handle + header */}

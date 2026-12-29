@@ -135,7 +135,7 @@ export function TemplateStrip({
                   setFeedback(null);
                 }}
                 aria-pressed={selected}
-                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[11px] font-medium transition ${
+                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[11px] font-medium transition ${
                   selected
                     ? 'border-transparent text-slate-950'
                     : 'border-white/15 bg-white/8 text-white/85 hover:bg-white/18'
@@ -158,7 +158,7 @@ export function TemplateStrip({
 
       {active && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/12 bg-white/5 px-2.5 py-2">
-          <p className="min-w-0 text-[10.5px] leading-snug text-white/65">
+          <p className="min-w-0 text-[11px] leading-snug text-white/70">
             {templateTypeLabel(active.type)} · {CATEGORY_META[active.category]?.label ?? active.category}
             {active.amount > 0 ? ` · ${formatRupiah(active.amount)}` : ' · nominal manual'}
           </p>
@@ -204,7 +204,7 @@ export function TemplateStrip({
               className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-white/10 px-2.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
             />
           </label>
-          <p className="text-[10.5px] leading-relaxed text-white/60">
+          <p className="text-[11px] leading-relaxed text-white/65">
             Menyimpan: {templateTypeLabel(draft.type)} ·{' '}
             {CATEGORY_META[categoryForType(draft.type, draft.category)].label}
             {draft.amount > 0 ? ` · ${formatRupiah(draft.amount)}` : ' · nominal diisi manual'}
@@ -234,7 +234,7 @@ export function TemplateStrip({
       {feedback && (
         <p
           role="status"
-          className={`rounded-lg border px-2.5 py-1.5 text-[10.5px] font-medium ${
+          className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium ${
             isLight
               ? 'border-emerald-500/35 bg-emerald-50/95 text-emerald-800'
               : 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
