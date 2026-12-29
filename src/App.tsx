@@ -889,6 +889,7 @@ export default function App() {
                 cardDesign={cardDesign}
                 isCompact={isFolded}
                 notificationCount={store.notifications.length}
+                notificationRulesCount={store.notificationRules.length}
                 blockedOtp={store.blockedOtp}
                 templates={store.templates}
                 subscriptions={store.subscriptions}
@@ -1265,6 +1266,7 @@ export default function App() {
             showToast('Aturan otomatis dihapus');
           }}
           initialShowRules={activeSheet === 'notificationRules'}
+          rulesOnly={activeSheet === 'notificationRules'}
         />
       )}
 

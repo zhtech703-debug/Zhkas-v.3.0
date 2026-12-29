@@ -2289,6 +2289,7 @@ export function NotificationInboxSheet({
   onUpdateRule,
   onDeleteRule,
   initialShowRules = false,
+  rulesOnly,
 }: {
   notifications: NotificationCandidate[];
   notificationRules: NotificationRule[];
@@ -2308,6 +2309,7 @@ export function NotificationInboxSheet({
   onUpdateRule: (id: string, patch: Partial<Omit<NotificationRule, 'id'>>) => void;
   onDeleteRule: (id: string) => void;
   initialShowRules?: boolean;
+  rulesOnly?: boolean;
 }) {
   const isLight = useThemeMode() === 'light';
   const [status, setStatus] = useState<{
@@ -2317,7 +2319,7 @@ export function NotificationInboxSheet({
   } | null>(null);
   const [checking, setChecking] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [showRules, setShowRules] = useState(initialShowRules);
+  const [showRules, setShowRules] = useState(initialShowRules || rulesOnly || false);
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [ruleEditingId, setRuleEditingId] = useState<string | null>(null);
   const [ruleName, setRuleName] = useState('');
@@ -2460,11 +2462,13 @@ export function NotificationInboxSheet({
 
   return (
     <GlassSheet
-      title="Kotak Notifikasi"
+      title={rulesOnly ? 'Atur Judul & Kategori' : 'Kotak Notifikasi'}
       subtitle={
-        blockedOtp > 0
-          ? `${blockedOtp} pesan OTP & promo disaring otomatis`
-          : 'Deteksi transaksi otomatis untuk bank & e-wallet'
+        rulesOnly
+          ? 'Atur judul & kategori otomatis untuk notifikasi bank/e-wallet'
+          : blockedOtp > 0
+            ? `${blockedOtp} pesan OTP & promo disaring otomatis`
+            : 'Deteksi transaksi otomatis untuk bank & e-wallet'
       }
       config={config}
       tier={tier}
@@ -2472,7 +2476,7 @@ export function NotificationInboxSheet({
     >
       <div className="space-y-4">
         {/* Android Native Control */}
-        {status?.supported ? (
+        {!rulesOnly && (status?.supported ? (
           <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -2552,24 +2556,26 @@ export function NotificationInboxSheet({
           <div className="rounded-2xl border border-white/10 bg-white/5 px-3.5 py-3 text-[11px] text-white/70">
             Deteksi otomatis notifikasi hanya tersedia di aplikasi Android.
           </div>
-        )}
+        ))}
 
-        <div className="flex items-center gap-2 rounded-2xl border border-emerald-400/25 bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-100">
-          <ShieldCheck className="h-4 w-4 shrink-0" />
-          <span>Hanya notifikasi transaksi yang ditampilkan di sini.</span>
-        </div>
+        {!rulesOnly && (
+          <>
+            <div className="flex items-center gap-2 rounded-2xl border border-emerald-400/25 bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-100">
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>Hanya notifikasi transaksi yang ditampilkan di sini.</span>
+            </div>
 
-        {notifications.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/20 px-4 py-6 text-center">
-            <p className="text-xs font-semibold text-white">Belum ada notifikasi transaksi</p>
-            <p className="mt-1 text-[11px] leading-relaxed text-white/65">
-              {status?.supported && status.captureEnabled && status.enabled
-                ? 'Lakukan transfer atau pembayaran, lalu tekan Segarkan.'
-                : 'Notifikasi transaksi yang masuk akan muncul di sini.'}
-            </p>
-          </div>
-        ) : (
-          notifications.map((n) => {
+            {notifications.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-white/20 px-4 py-6 text-center">
+                <p className="text-xs font-semibold text-white">Belum ada notifikasi transaksi</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-white/65">
+                  {status?.supported && status.captureEnabled && status.enabled
+                    ? 'Lakukan transfer atau pembayaran, lalu tekan Segarkan.'
+                    : 'Notifikasi transaksi yang masuk akan muncul di sini.'}
+                </p>
+              </div>
+            ) : (
+              notifications.map((n) => {
             const editing = editingId === n.id;
             return (
               <div
@@ -2708,6 +2714,8 @@ export function NotificationInboxSheet({
               </div>
             );
           })
+            )}
+          </>
         )}
 
         {/* Aturan judul & kategori otomatis */}
