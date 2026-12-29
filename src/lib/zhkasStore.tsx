@@ -30,6 +30,7 @@ import {
   getPendingNotificationItems,
 } from './notificationCapture';
 import { DEFAULT_NOTIFICATION_RULES, evaluateNotification } from './notificationRules';
+import { normalizePosTemplate, normalizePosTemplates } from './templateUtils';
 
 const STORAGE_KEY = 'zhkas_app_state_v1';
 
@@ -113,7 +114,7 @@ function loadState(): PersistedState {
           accounts: stripLegacyDemoAccounts(storedAccounts, parsed.transactions),
           transactions: parsed.transactions,
           debts: Array.isArray(parsed.debts) ? parsed.debts : [],
-          templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+          templates: normalizePosTemplates(parsed.templates),
           subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
           notificationRules: Array.isArray(parsed.notificationRules)
@@ -583,9 +584,24 @@ export function useZhKasStore() {
 
   const addTemplate = useCallback(
     (tpl: Omit<PosTemplate, 'id'>) => {
+      setState((prev) => {
+        const id = `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+        const normalized = normalizePosTemplate({ ...tpl, id }, id);
+        if (!normalized) return prev;
+        return { ...prev, templates: [...prev.templates, normalized] };
+      });
+    },
+    []
+  );
+
+  const updateTemplate = useCallback(
+    (id: string, patch: Partial<Omit<PosTemplate, 'id'>>) => {
       setState((prev) => ({
         ...prev,
-        templates: [...prev.templates, { ...tpl, id: `tpl-${Date.now().toString(36)}` }],
+        templates: prev.templates.map((t) => {
+          if (t.id !== id) return t;
+          return normalizePosTemplate({ ...t, ...patch, id }, id) ?? t;
+        }),
       }));
     },
     []
@@ -601,7 +617,9 @@ export function useZhKasStore() {
   const restoreTemplate = useCallback((item: PosTemplate) => {
     setState((prev) => {
       if (prev.templates.some((t) => t.id === item.id)) return prev;
-      return { ...prev, templates: [...prev.templates, item] };
+      const normalized = normalizePosTemplate(item, item.id);
+      if (!normalized) return prev;
+      return { ...prev, templates: [...prev.templates, normalized] };
     });
   }, []);
 
@@ -853,7 +871,7 @@ export function useZhKasStore() {
           accounts: stripLegacyDemoAccounts(p.accounts ?? [], p.transactions ?? []),
           transactions: sortTx(p.transactions ?? []),
           debts: Array.isArray(p.debts) ? p.debts : [],
-          templates: Array.isArray(p.templates) ? p.templates : [],
+          templates: normalizePosTemplates(p.templates),
           subscriptions: Array.isArray(p.subscriptions) ? p.subscriptions : [],
           notifications: Array.isArray(p.notifications) ? p.notifications : [],
           notificationRules: Array.isArray(p.notificationRules)
@@ -949,6 +967,7 @@ export function useZhKasStore() {
     deleteDebt,
     restoreDebt,
     addTemplate,
+    updateTemplate,
     deleteTemplate,
     restoreTemplate,
     addSubscription,

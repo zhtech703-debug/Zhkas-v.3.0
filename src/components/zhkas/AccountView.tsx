@@ -102,10 +102,10 @@ export function AccountView({
     },
     {
       icon: Tag,
-      title: 'Pintasan Catat Cepat',
+      title: 'Template Catat Cepat',
       sub:
         templates.length > 0
-          ? `${templates.length} template (${templates.slice(0, 2).map((t) => t.name).join(', ')}${templates.length > 2 ? ', ...' : ''})`
+          ? `${templates.length} template (${templates.slice(0, 2).map((t) => t.title || t.name).join(', ')}${templates.length > 2 ? ', ...' : ''})`
           : 'Belum ada template catat cepat',
       color: 'text-amber-200',
       onClick: onOpenTemplates,

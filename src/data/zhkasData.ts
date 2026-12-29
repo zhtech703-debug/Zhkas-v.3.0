@@ -99,8 +99,13 @@ export interface DebtItem {
 
 export interface PosTemplate {
   id: string;
+  /** Nama template yang tampil di daftar dan chip pilihan. */
   name: string;
-  category: Exclude<CategoryKey, 'transfer' | 'pemasukan'>;
+  /** Judul transaksi yang diisi otomatis saat template dipakai. */
+  title: string;
+  type: TransactionType;
+  category: CategoryKey;
+  /** 0 berarti nominal diisi manual saat mencatat. */
   amount: number;
   accountId: string;
 }

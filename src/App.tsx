@@ -1054,6 +1054,22 @@ export default function App() {
             setAddTxState(null);
             setActiveSheet('scan');
           }}
+          onAddTemplate={(tpl) => {
+            store.addTemplate(tpl);
+            showToast(`Template "${tpl.name}" disimpan`);
+          }}
+          onUpdateTemplate={(id, patch) => {
+            store.updateTemplate(id, patch);
+            showToast('Template diperbarui');
+          }}
+          onDeleteTemplate={(id) => {
+            const target = store.templates.find((t) => t.id === id);
+            store.deleteTemplate(id);
+            showToast(
+              'Template dihapus',
+              target ? () => store.restoreTemplate(target) : undefined
+            );
+          }}
           onSave={(payload, editId) => {
             if (editId) {
               store.updateTransaction(editId, payload);
@@ -1086,9 +1102,26 @@ export default function App() {
       {activeSheet === 'voice' && (
         <VoiceCaptureSheet
           accounts={store.accounts}
+          templates={store.templates}
           config={glassConfig}
           tier={tier}
           onClose={() => setActiveSheet(null)}
+          onAddTemplate={(tpl) => {
+            store.addTemplate(tpl);
+            showToast(`Template "${tpl.name}" disimpan`);
+          }}
+          onUpdateTemplate={(id, patch) => {
+            store.updateTemplate(id, patch);
+            showToast('Template diperbarui');
+          }}
+          onDeleteTemplate={(id) => {
+            const target = store.templates.find((t) => t.id === id);
+            store.deleteTemplate(id);
+            showToast(
+              'Template dihapus',
+              target ? () => store.restoreTemplate(target) : undefined
+            );
+          }}
           onApply={(prefill) => {
             setActiveSheet(null);
             setAddTxState({ type: prefill.type, prefill });
@@ -1098,9 +1131,27 @@ export default function App() {
 
       {activeSheet === 'scan' && (
         <ReceiptScanSheet
+          accounts={store.accounts}
+          templates={store.templates}
           config={glassConfig}
           tier={tier}
           onClose={() => setActiveSheet(null)}
+          onAddTemplate={(tpl) => {
+            store.addTemplate(tpl);
+            showToast(`Template "${tpl.name}" disimpan`);
+          }}
+          onUpdateTemplate={(id, patch) => {
+            store.updateTemplate(id, patch);
+            showToast('Template diperbarui');
+          }}
+          onDeleteTemplate={(id) => {
+            const target = store.templates.find((t) => t.id === id);
+            store.deleteTemplate(id);
+            showToast(
+              'Template dihapus',
+              target ? () => store.restoreTemplate(target) : undefined
+            );
+          }}
           onApply={(prefill) => {
             setActiveSheet(null);
             setAddTxState({ type: prefill.type, prefill });
@@ -1246,13 +1297,17 @@ export default function App() {
           onClose={() => setActiveSheet(null)}
           onAdd={(t) => {
             store.addTemplate(t);
-            showToast('Pintasan ditambahkan');
+            showToast('Template ditambahkan');
+          }}
+          onUpdate={(id, patch) => {
+            store.updateTemplate(id, patch);
+            showToast('Template diperbarui');
           }}
           onDelete={(id) => {
             const target = store.templates.find((t) => t.id === id);
             store.deleteTemplate(id);
             showToast(
-              'Pintasan dihapus',
+              'Template dihapus',
               target ? () => store.restoreTemplate(target) : undefined
             );
           }}

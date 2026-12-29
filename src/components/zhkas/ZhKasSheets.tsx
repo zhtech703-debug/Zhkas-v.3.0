@@ -90,6 +90,8 @@ import {
 import { AndroidTier, GlassConfig } from '../../types/glass';
 import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { CategoryIcon } from './CategoryIcon';
+import { TemplateStrip } from './TemplateStrip';
+import { categoryForType, templateTypeLabel } from '../../lib/templateUtils';
 
 /* ================= DRAG-TO-DISMISS GLASS SHEET ================= */
 interface ModalBackdropProps {
@@ -237,6 +239,9 @@ interface AddTransactionSheetProps {
   onClose: () => void;
   onOpenVoice?: () => void;
   onOpenScan?: () => void;
+  onAddTemplate: (tpl: Omit<PosTemplate, 'id'>) => void;
+  onUpdateTemplate: (id: string, patch: Partial<Omit<PosTemplate, 'id'>>) => void;
+  onDeleteTemplate: (id: string) => void;
   onSave: (payload: NewTransactionPayload, editId?: string) => void;
 }
 
@@ -253,6 +258,9 @@ export function AddTransactionSheet({
   onClose,
   onOpenVoice,
   onOpenScan,
+  onAddTemplate,
+  onUpdateTemplate,
+  onDeleteTemplate,
   onSave,
 }: AddTransactionSheetProps) {
   const isLight = useThemeMode() === 'light';
@@ -306,8 +314,49 @@ export function AddTransactionSheet({
   const [captureBanner, setCaptureBanner] = useState<string | null>(prefill?.banner ?? null);
   const [showDetails, setShowDetails] = useState<boolean>(Boolean(editTransaction || prefill));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [templateBanner, setTemplateBanner] = useState<string | null>(null);
 
   const parsedQuick = parseQuickEntry(quickInput, accounts);
+  const effectiveCategory = categoryForType(type, category);
+  const numericDraftAmount = Number(amountRaw.replace(/[^\d]/g, '')) || 0;
+  const templateDraft = {
+    name: name.trim() || CATEGORY_META[effectiveCategory].label,
+    title: name.trim(),
+    type,
+    category: effectiveCategory,
+    amount: numericDraftAmount,
+    accountId,
+  };
+
+  const applyTemplate = (tpl: PosTemplate | null) => {
+    setActiveTemplateId(tpl?.id ?? null);
+    if (!tpl) {
+      setTemplateBanner(null);
+      return;
+    }
+    setErrorMsg(null);
+    setType(tpl.type);
+    setName(tpl.title || tpl.name);
+    setCategory(categoryForType(tpl.type, tpl.category));
+    if (tpl.amount > 0) setAmountRaw(String(tpl.amount));
+    if (tpl.accountId && accounts.some((a) => a.id === tpl.accountId)) {
+      setAccountId(tpl.accountId);
+      if (tpl.type === 'transfer' && toAccountId === tpl.accountId) {
+        const other = accounts.find((a) => a.id !== tpl.accountId);
+        if (other) setToAccountId(other.id);
+      }
+    }
+    if (tpl.type === 'transfer' && accountId === 'later') {
+      setAccountId(accounts[0]?.id ?? 'later');
+    }
+    setCaptureBanner(null);
+    setTemplateBanner(
+      `Template "${tpl.name}" diterapkan. ${
+        tpl.amount > 0 ? 'Nominal sudah terisi, ' : 'Isi nominal di keypad, '
+      }lalu periksa detail.`
+    );
+  };
 
   const applyQuickEntry = () => {
     if (!parsedQuick) return;
@@ -338,6 +387,8 @@ export function AddTransactionSheet({
       setAccountId(parsedQuick.accountId);
     }
     setCaptureBanner(`Terisi otomatis: ${parsedQuick.name} · ${formatRupiah(parsedQuick.amount)}`);
+    setTemplateBanner(null);
+    setActiveTemplateId(null);
     setQuickInput('');
     setShowDetails(true);
   };
@@ -392,8 +443,7 @@ export function AddTransactionSheet({
       {
         name: finalName,
         type,
-        category:
-          type === 'income' ? 'pemasukan' : type === 'transfer' ? 'transfer' : category,
+        category: effectiveCategory,
         amount: numericAmount,
         accountId,
         toAccountId: type === 'transfer' ? toAccountId : undefined,
@@ -476,10 +526,23 @@ export function AddTransactionSheet({
           </p>
         </div>
 
-        {captureBanner && (
+        {(templateBanner || captureBanner) && (
           <div className="rounded-xl border border-emerald-300/35 bg-emerald-400/15 px-3 py-2 text-[11px] text-emerald-100">
-            {captureBanner}
+            {templateBanner || captureBanner}
           </div>
+        )}
+
+        {!editTransaction && (
+          <TemplateStrip
+            templates={templates}
+            accounts={accounts}
+            activeId={activeTemplateId}
+            draft={templateDraft}
+            onPick={applyTemplate}
+            onAdd={onAddTemplate}
+            onUpdate={onUpdateTemplate}
+            onDelete={onDeleteTemplate}
+          />
         )}
 
         {/* Tactile 3x4 Numeric Keypad */}
@@ -570,26 +633,6 @@ export function AddTransactionSheet({
                     </button>
                   )}
                 </div>
-              </div>
-            )}
-
-            {!editTransaction && type === 'expense' && templates.length > 0 && (
-              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                {templates.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => {
-                      setName(tpl.name);
-                      setCategory(tpl.category);
-                      setAmountRaw(String(tpl.amount));
-                      setAccountId(tpl.accountId);
-                    }}
-                    className="min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/8 px-3 py-1 text-[11px] font-medium text-white/85 hover:bg-white/18"
-                  >
-                    {tpl.name} · {formatRupiahCompact(tpl.amount)}
-                  </button>
-                ))}
               </div>
             )}
 
@@ -724,9 +767,13 @@ export function AddTransactionSheet({
 /* ================= VOICE CAPTURE SHEET ================= */
 interface VoiceCaptureSheetProps {
   accounts: BankAccount[];
+  templates: PosTemplate[];
   config: GlassConfig;
   tier: AndroidTier;
   onClose: () => void;
+  onAddTemplate: (tpl: Omit<PosTemplate, 'id'>) => void;
+  onUpdateTemplate: (id: string, patch: Partial<Omit<PosTemplate, 'id'>>) => void;
+  onDeleteTemplate: (id: string) => void;
   onApply: (prefill: CapturePrefill) => void;
 }
 
@@ -754,9 +801,13 @@ function getWebSpeechCtor(): (new () => WebSpeechRecognition) | null {
 
 export function VoiceCaptureSheet({
   accounts,
+  templates,
   config,
   tier,
   onClose,
+  onAddTemplate,
+  onUpdateTemplate,
+  onDeleteTemplate,
   onApply,
 }: VoiceCaptureSheetProps) {
   const isLight = useThemeMode() === 'light';
@@ -764,6 +815,7 @@ export function VoiceCaptureSheet({
   const [transcript, setTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [runId, setRunId] = useState(0);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const sessionRef = useRef(0);
   const webRecRef = useRef<WebSpeechRecognition | null>(null);
 
@@ -928,7 +980,44 @@ export function VoiceCaptureSheet({
     .trim()
     .replace(/^beli\s+/i, '');
   const parsed = normalized ? parseQuickEntry(normalized, accounts) : null;
-  const canApply = phase === 'done' && Boolean(parsed) && (parsed?.amount || 0) > 0;
+  const activeTemplate = templates.find((t) => t.id === activeTemplateId) ?? null;
+  const parsedIsValid = phase === 'done' && Boolean(parsed) && (parsed?.amount || 0) > 0;
+  const canApply = parsedIsValid || Boolean(activeTemplate);
+  const effectiveType: TransactionType = activeTemplate
+    ? activeTemplate.type
+    : (parsed?.type ?? 'expense');
+  const effectiveCategory: CategoryKey = activeTemplate
+    ? categoryForType(activeTemplate.type, activeTemplate.category)
+    : parsed?.category
+      ? categoryForType(parsed.type, parsed.category as CategoryKey)
+      : 'lainnya';
+  const effectiveAmount =
+    parsed && parsed.amount > 0 ? parsed.amount : (activeTemplate?.amount ?? 0);
+  const effectiveName = activeTemplate
+    ? activeTemplate.title || activeTemplate.name
+    : (parsed?.name ?? '');
+  const effectiveAccountId = activeTemplate
+    ? accounts.some((a) => a.id === activeTemplate.accountId)
+      ? activeTemplate.accountId
+      : (parsed?.accountId ?? '')
+    : (parsed?.accountId ?? '');
+  const effectiveToAccountId =
+    effectiveType !== 'transfer'
+      ? undefined
+      : parsed?.type === 'transfer' && parsed.toAccountId
+        ? parsed.toAccountId
+        : accounts.find((a) => a.id !== effectiveAccountId)?.id;
+
+  const templateDraft = {
+    name: parsed?.name || activeTemplate?.name || transcript.trim() || 'Template suara',
+    title: parsed?.name || activeTemplate?.title || transcript.trim() || '',
+    type: parsed?.type ?? activeTemplate?.type ?? 'expense',
+    category: parsed?.category
+      ? categoryForType(parsed.type, parsed.category as CategoryKey)
+      : activeTemplate?.category ?? 'lainnya',
+    amount: parsed?.amount || activeTemplate?.amount || 0,
+    accountId: parsed?.accountId || activeTemplate?.accountId || accounts[0]?.id || '',
+  };
 
   const handleTranscriptChange = (value: string) => {
     if (phase === 'listening') {
@@ -1043,10 +1132,14 @@ export function VoiceCaptureSheet({
                   ? `Mendengarkan "${transcript}"...`
                   : 'Mendengarkan... ucapkan mis. "kopi susu 25 ribu"'
                 : phase === 'error'
-                  ? 'Suara belum terbaca'
-                  : parsed
-                    ? `Terdeteksi: ${parsed.name} · ${formatRupiah(parsed.amount)}`
-                    : 'Ketik transaksi di kolom bawah'}
+                  ? activeTemplate
+                    ? `Template siap: ${effectiveName}`
+                    : 'Suara belum terbaca'
+                  : activeTemplate && !parsed
+                    ? `Template siap: ${effectiveName}`
+                    : parsed
+                      ? `Terdeteksi: ${parsed.name} · ${formatRupiah(parsed.amount)}`
+                      : 'Ketik transaksi di kolom bawah'}
             </span>
           </div>
           {errorMsg && (
@@ -1074,22 +1167,34 @@ export function VoiceCaptureSheet({
           />
         </div>
 
+        {/* Template cepat: pilih atau simpan dari hasil suara */}
+        <TemplateStrip
+          templates={templates}
+          accounts={accounts}
+          activeId={activeTemplateId}
+          draft={templateDraft}
+          onPick={(tpl) => setActiveTemplateId(tpl?.id ?? null)}
+          onAdd={onAddTemplate}
+          onUpdate={onUpdateTemplate}
+          onDelete={onDeleteTemplate}
+        />
+
         {/* Parsed preview */}
-        {canApply && parsed && (
+        {canApply && (
           <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/6 px-4 py-3 text-left">
             <div className="min-w-0">
-              <p className="text-[10.5px] uppercase tracking-wide text-white/55">Terdeteksi</p>
-              <p className="truncate text-sm font-semibold text-white">{parsed.name}</p>
+              <p className="text-[10.5px] uppercase tracking-wide text-white/55">
+                {activeTemplate ? 'Template dipakai' : 'Terdeteksi'}
+              </p>
+              <p className="truncate text-sm font-semibold text-white">
+                {effectiveName || CATEGORY_META[effectiveCategory].label}
+              </p>
               <p className="text-[11px] text-white/60">
-                {parsed.type === 'income'
-                  ? 'Pemasukan'
-                  : parsed.type === 'transfer'
-                    ? 'Transfer'
-                    : CATEGORY_META[parsed.category as CategoryKey]?.label || 'Lainnya'}
+                {templateTypeLabel(effectiveType)} · {CATEGORY_META[effectiveCategory].label}
               </p>
             </div>
             <p className="shrink-0 font-display text-lg font-bold tabular-nums text-white">
-              {formatRupiah(parsed.amount)}
+              {effectiveAmount > 0 ? formatRupiah(effectiveAmount) : 'Nominal manual'}
             </p>
           </div>
         )}
@@ -1118,17 +1223,21 @@ export function VoiceCaptureSheet({
             type="button"
             disabled={!canApply}
             onClick={() => {
-              if (!parsed || !canApply) return;
+              if (!canApply) return;
+              const noteParts: string[] = [];
+              if (transcript.trim()) noteParts.push(`Input suara: "${transcript.trim()}"`);
+              if (activeTemplate) noteParts.push(`Template: ${activeTemplate.name}`);
               onApply({
-                type: parsed.type,
-                amount: parsed.amount,
-                name: parsed.name,
-                category: parsed.category as CategoryKey,
-                accountId: parsed.accountId,
-                toAccountId:
-                  parsed.type === 'transfer' ? parsed.toAccountId : undefined,
-                note: `Input suara: "${transcript.trim()}"`,
-                banner: `Terisi dari suara: "${transcript.trim()}". Periksa lalu simpan.`,
+                type: effectiveType,
+                amount: effectiveAmount,
+                name: effectiveName || CATEGORY_META[effectiveCategory].label,
+                category: effectiveCategory,
+                accountId: effectiveAccountId || undefined,
+                toAccountId: effectiveType === 'transfer' ? effectiveToAccountId : undefined,
+                note: noteParts.join(' · '),
+                banner: activeTemplate
+                  ? `Terisi dari template "${activeTemplate.name}". Periksa lalu simpan.`
+                  : `Terisi dari suara: "${transcript.trim()}". Periksa lalu simpan.`,
               });
             }}
             className="inline-flex min-h-[44px] flex-[1.5] items-center justify-center gap-1.5 rounded-2xl text-xs font-bold text-slate-950 transition-opacity hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1157,9 +1266,14 @@ export function VoiceCaptureSheet({
 
 /* ================= RECEIPT SCAN SHEET ================= */
 interface ReceiptScanSheetProps {
+  accounts: BankAccount[];
+  templates: PosTemplate[];
   config: GlassConfig;
   tier: AndroidTier;
   onClose: () => void;
+  onAddTemplate: (tpl: Omit<PosTemplate, 'id'>) => void;
+  onUpdateTemplate: (id: string, patch: Partial<Omit<PosTemplate, 'id'>>) => void;
+  onDeleteTemplate: (id: string) => void;
   onApply: (prefill: CapturePrefill) => void;
 }
 
@@ -1175,9 +1289,14 @@ const SCAN_CATEGORY_KEYS: CategoryKey[] = [
 ];
 
 export function ReceiptScanSheet({
+  accounts,
+  templates,
   config,
   tier,
   onClose,
+  onAddTemplate,
+  onUpdateTemplate,
+  onDeleteTemplate,
   onApply,
 }: ReceiptScanSheetProps) {
   const isLight = useThemeMode() === 'light';
@@ -1195,6 +1314,9 @@ export function ReceiptScanSheet({
   const [itemCount, setItemCount] = useState(0);
   const [rawText, setRawText] = useState('');
   const [showRawText, setShowRawText] = useState(false);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+
+  const activeTemplate = templates.find((t) => t.id === activeTemplateId) ?? null;
 
   useEffect(() => {
     return () => {
@@ -1224,6 +1346,7 @@ export function ReceiptScanSheet({
     setAmountDigits('');
     setItemCount(0);
     setShowRawText(false);
+    setActiveTemplateId(null);
     setStatus('Membaca teks struk di perangkat...');
 
     try {
@@ -1257,22 +1380,52 @@ export function ReceiptScanSheet({
   };
 
   const finalAmount = Number(amountDigits.replace(/\D/g, '')) || 0;
-  const canApply = phase === 'done' && finalAmount > 0;
+  const effectiveAmount = finalAmount > 0 ? finalAmount : (activeTemplate?.amount ?? 0);
+  const canApply = phase === 'done' && Boolean(activeTemplate || finalAmount > 0);
   const frameAccent = isLight ? '#0284c7' : '#bfcea6';
   const isScanning = phase === 'scanning';
 
+  const scanDraft = {
+    name: merchant.trim() || activeTemplate?.name || 'Struk Belanja',
+    title: merchant.trim() || activeTemplate?.title || '',
+    type: activeTemplate?.type ?? ('expense' as TransactionType),
+    category: activeTemplate
+      ? categoryForType(activeTemplate.type, activeTemplate.category)
+      : category,
+    amount: finalAmount || activeTemplate?.amount || 0,
+    accountId: activeTemplate?.accountId || accounts[0]?.id || '',
+  };
+
   const handleApply = () => {
     if (!canApply) return;
-    const finalName = merchant.trim() || 'Struk Belanja';
+    const finalType: TransactionType = activeTemplate ? activeTemplate.type : 'expense';
+    const finalCategory = activeTemplate
+      ? categoryForType(finalType, activeTemplate.category)
+      : categoryForType(finalType, category);
+    const finalName = activeTemplate
+      ? activeTemplate.title || activeTemplate.name
+      : merchant.trim() || 'Struk Belanja';
+    const finalAccount = activeTemplate?.accountId &&
+      accounts.some((a) => a.id === activeTemplate.accountId)
+      ? activeTemplate.accountId
+      : undefined;
     const noteParts = ['Scan struk (OCR perangkat)'];
     if (itemCount > 0) noteParts.push(`${itemCount} item`);
+    if (activeTemplate) noteParts.push(`Template: ${activeTemplate.name}`);
     onApply({
-      type: 'expense',
-      amount: finalAmount,
+      type: finalType,
+      amount: effectiveAmount,
       name: finalName,
-      category,
+      category: finalCategory,
+      accountId: finalAccount,
+      toAccountId:
+        finalType === 'transfer'
+          ? accounts.find((a) => a.id !== finalAccount)?.id
+          : undefined,
       note: noteParts.join(' · '),
-      banner: `Terisi dari scan struk: ${finalName} — ${formatRupiah(finalAmount)}. Periksa lalu simpan.`,
+      banner: activeTemplate
+        ? `Terisi dari template "${activeTemplate.name}". Periksa lalu simpan.`
+        : `Terisi dari scan struk: ${finalName} — ${formatRupiah(effectiveAmount)}. Periksa lalu simpan.`,
     });
   };
 
@@ -1392,6 +1545,23 @@ export function ReceiptScanSheet({
 
         {phase === 'done' && (
           <div className="space-y-3 rounded-2xl border border-white/15 bg-white/6 p-3.5 text-left">
+            <TemplateStrip
+              templates={templates}
+              accounts={accounts}
+              activeId={activeTemplateId}
+              draft={scanDraft}
+              onPick={(tpl) => {
+                setActiveTemplateId(tpl?.id ?? null);
+                if (tpl) {
+                  setMerchant(tpl.title || tpl.name);
+                  setCategory(categoryForType('expense', tpl.category));
+                  if (tpl.amount > 0 && finalAmount <= 0) setAmountDigits(String(tpl.amount));
+                }
+              }}
+              onAdd={onAddTemplate}
+              onUpdate={onUpdateTemplate}
+              onDelete={onDeleteTemplate}
+            />
             <div>
               <label
                 htmlFor="zh-scan-merchant"
@@ -2154,7 +2324,14 @@ export function NotificationInboxSheet({
   const [ruleType, setRuleType] = useState<NotificationRule['type']>('auto');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const categoryOptions = Object.keys(CATEGORY_META) as CategoryKey[];
+  const categoryOptionsFor = (type: NotificationRule['type'] | 'income' | 'expense'): CategoryKey[] => {
+    if (type === 'income') return ['pemasukan'];
+    if (type === 'expense' || type === 'auto') {
+      return ['transfer', ...BUDGET_CATEGORY_KEYS];
+    }
+    return BUDGET_CATEGORY_KEYS;
+  };
+  const ruleCategoryOptions = categoryOptionsFor(ruleType);
 
   const refresh = async () => {
     setChecking(true);
@@ -2202,8 +2379,14 @@ export function NotificationInboxSheet({
     setRuleApp(r.app);
     setRuleKeyword(r.keyword);
     setRuleTitle(r.title);
-    setRuleCategory(r.category);
     setRuleType(r.type);
+    setRuleCategory(
+      r.type === 'income'
+        ? 'pemasukan'
+        : r.category === 'pemasukan'
+          ? 'lainnya'
+          : r.category
+    );
     setFormError(null);
     setShowRules(true);
     setRuleFormOpen(true);
@@ -2215,8 +2398,8 @@ export function NotificationInboxSheet({
     setRuleApp(n.packageName || n.app);
     setRuleKeyword('');
     setRuleTitle(n.title);
-    setRuleCategory(n.category);
     setRuleType(n.type);
+    setRuleCategory(n.type === 'income' ? 'pemasukan' : n.category === 'pemasukan' ? 'lainnya' : n.category);
     setShowRules(true);
     setRuleFormOpen(true);
   };
@@ -2240,7 +2423,12 @@ export function NotificationInboxSheet({
       app: ruleApp.trim(),
       keyword: ruleKeyword.trim(),
       title: ruleTitle.trim(),
-      category: ruleCategory,
+      category:
+        ruleType === 'income'
+          ? 'pemasukan'
+          : ruleType === 'auto' && ruleCategory === 'pemasukan'
+            ? 'lainnya'
+            : ruleCategory,
       type: ruleType,
     };
     if (ruleEditingId) onUpdateRule(ruleEditingId, payload);
@@ -2276,11 +2464,11 @@ export function NotificationInboxSheet({
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-white">Deteksi Otomatis</p>
-                <p className="mt-0.5 text-[10px] leading-relaxed text-white/55">
+                <p className="mt-0.5 text-[11px] leading-relaxed text-white/60">
                   Baca notifikasi bank & e-wallet untuk mencatat transaksi lebih cepat.
                 </p>
                 <p
-                  className={`mt-1 text-[10px] font-semibold ${
+                  className={`mt-1 text-[11px] font-semibold ${
                     status.captureEnabled && status.enabled ? 'text-emerald-200' : 'text-amber-200/90'
                   }`}
                 >
@@ -2309,14 +2497,14 @@ export function NotificationInboxSheet({
 
             {status.captureEnabled && !status.enabled && (
               <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
-                <p className="text-[10px] leading-relaxed text-amber-200/90">
+                <p className="text-[11px] leading-relaxed text-amber-200/90">
                   Izin sistem diperlukan agar ZhKas bisa membaca notifikasi. Pilih &ldquo;ZhKas
                   Notification Capture&rdquo; di halaman berikutnya, lalu kembali ke sini.
                 </p>
                 <button
                   type="button"
                   onClick={() => void openNotificationListenerSettings()}
-                  className="inline-flex min-h-[32px] w-full items-center justify-center rounded-xl bg-amber-400/20 px-3 text-[10px] font-bold text-amber-100 transition hover:bg-amber-400/30"
+                  className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl bg-amber-400/20 px-3 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-400/30"
                 >
                   Buka Pengaturan Izin
                 </button>
@@ -2328,16 +2516,16 @@ export function NotificationInboxSheet({
                 type="button"
                 onClick={() => void refresh()}
                 disabled={checking}
-                className="inline-flex min-h-[32px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 px-3 text-[10px] font-semibold text-white/85 transition hover:bg-white/16 disabled:opacity-60"
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16 disabled:opacity-60"
               >
-                <RefreshCw className={`h-3 w-3 ${checking ? 'animate-spin' : ''}`} />
-                Segarkan Notifikasi
+                <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
+                Segarkan
               </button>
               {status.enabled && (
                 <button
                   type="button"
                   onClick={() => void openNotificationListenerSettings()}
-                  className="inline-flex min-h-[32px] items-center justify-center rounded-xl border border-white/18 bg-white/8 px-3 text-[10px] font-semibold text-white/85 transition hover:bg-white/16"
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-white/18 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
                 >
                   Pengaturan Izin
                 </button>
@@ -2356,11 +2544,14 @@ export function NotificationInboxSheet({
         </div>
 
         {notifications.length === 0 ? (
-          <p className="py-6 text-center text-xs text-white/70">
-            {status?.supported && status.captureEnabled && status.enabled
-              ? 'Belum ada notifikasi transaksi. Lakukan transfer/pembayaran lalu tekan Segarkan.'
-              : 'Belum ada notifikasi transaksi baru.'}
-          </p>
+          <div className="rounded-2xl border border-dashed border-white/20 px-4 py-6 text-center">
+            <p className="text-xs font-semibold text-white">Belum ada notifikasi transaksi</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-white/65">
+              {status?.supported && status.captureEnabled && status.enabled
+                ? 'Lakukan transfer atau pembayaran, lalu tekan Segarkan.'
+                : 'Notifikasi transaksi yang masuk akan muncul di sini.'}
+            </p>
+          </div>
         ) : (
           notifications.map((n) => {
             const editing = editingId === n.id;
@@ -2381,7 +2572,7 @@ export function NotificationInboxSheet({
                       <p className="truncate text-xs font-semibold text-white">
                         {n.app} · {n.title}
                       </p>
-                      <p className="text-[10px] text-white/60">
+                      <p className="text-[11px] text-white/60">
                         {n.time} · {CATEGORY_META[n.category]?.label ?? n.category}
                       </p>
                     </div>
@@ -2391,64 +2582,71 @@ export function NotificationInboxSheet({
                     onClick={() => setEditingId(editing ? null : n.id)}
                     aria-label={`Atur ${n.title}`}
                     aria-expanded={editing}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white/75 transition hover:bg-white/18"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white/75 transition hover:bg-white/18"
                   >
-                    <Pencil className="h-3.5 w-3.5" />
+                    <Pencil className="h-4 w-4" />
                   </button>
                 </div>
                 <p className="text-xs leading-relaxed text-white/80">{n.text}</p>
 
                 {editing && (
-                  <div className="space-y-2 rounded-xl border border-white/12 bg-white/5 p-2.5">
-                    <label className="block text-[10px] font-medium text-white/70">
+                  <div className="space-y-2.5 rounded-xl border border-white/12 bg-white/5 p-3">
+                    <label className="block text-[11px] font-medium text-white/70">
                       Judul transaksi
                       <input
                         type="text"
                         value={n.title}
                         onChange={(e) => onUpdate(n.id, { title: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-1.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-white/10 px-2.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-2">
-                      <label className="block text-[10px] font-medium text-white/70">
+                      <label className="block text-[11px] font-medium text-white/70">
+                        Tipe
+                        <select
+                          value={n.type}
+                          onChange={(e) => {
+                            const nextType = e.target.value as 'income' | 'expense';
+                            onUpdate(n.id, {
+                              type: nextType,
+                              category:
+                                nextType === 'income'
+                                  ? 'pemasukan'
+                                  : n.category === 'pemasukan'
+                                    ? 'lainnya'
+                                    : n.category,
+                            });
+                          }}
+                          className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 text-xs text-white focus:outline-none"
+                        >
+                          <option value="expense">Pengeluaran</option>
+                          <option value="income">Pemasukan</option>
+                        </select>
+                      </label>
+                      <label className="block text-[11px] font-medium text-white/70">
                         Kategori
                         <select
                           value={n.category}
                           onChange={(e) =>
                             onUpdate(n.id, { category: e.target.value as CategoryKey })
                           }
-                          className="mt-1 w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-1.5 text-xs text-white focus:outline-none"
+                          className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 text-xs text-white focus:outline-none"
                         >
-                          {categoryOptions.map((k) => (
+                          {categoryOptionsFor(n.type).map((k) => (
                             <option key={k} value={k}>
                               {CATEGORY_META[k].label}
                             </option>
                           ))}
                         </select>
                       </label>
-                      <label className="block text-[10px] font-medium text-white/70">
-                        Tipe
-                        <select
-                          value={n.type}
-                          onChange={(e) =>
-                            onUpdate(n.id, {
-                              type: e.target.value as 'income' | 'expense',
-                            })
-                          }
-                          className="mt-1 w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-1.5 text-xs text-white focus:outline-none"
-                        >
-                          <option value="expense">Pengeluaran</option>
-                          <option value="income">Pemasukan</option>
-                        </select>
-                      </label>
                     </div>
                     {accounts.length > 0 && (
-                      <label className="block text-[10px] font-medium text-white/70">
+                      <label className="block text-[11px] font-medium text-white/70">
                         Akun
                         <select
                           value={n.accountId}
                           onChange={(e) => onUpdate(n.id, { accountId: e.target.value })}
-                          className="mt-1 w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-1.5 text-xs text-white focus:outline-none"
+                          className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 text-xs text-white focus:outline-none"
                         >
                           <option value="">Belum dipilih</option>
                           {accounts.map((a) => (
@@ -2465,10 +2663,10 @@ export function NotificationInboxSheet({
                     <button
                       type="button"
                       onClick={() => ruleFromCard(n)}
-                      className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-white/18 bg-white/8 px-3 text-[10px] font-semibold text-white/85 transition hover:bg-white/16"
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
                     >
-                      <Plus className="h-3 w-3" />
-                      Jadikan template judul &amp; kategori
+                      <Plus className="h-3.5 w-3.5" />
+                      Simpan sebagai template judul &amp; kategori
                     </button>
                   </div>
                 )}
@@ -2477,7 +2675,7 @@ export function NotificationInboxSheet({
                   <button
                     type="button"
                     onClick={() => onRecord(n.id)}
-                    className="flex-1 rounded-xl px-3 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
+                    className="min-h-[44px] flex-1 rounded-xl px-3 text-xs font-semibold text-slate-950 transition hover:brightness-110"
                     style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
                   >
                     Catat {n.type === 'income' ? '+' : '−'}
@@ -2486,7 +2684,7 @@ export function NotificationInboxSheet({
                   <button
                     type="button"
                     onClick={() => onDismiss(n.id)}
-                    className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-medium text-white/75 hover:bg-white/18"
+                    className="min-h-[44px] rounded-xl border border-white/15 bg-white/8 px-4 text-xs font-medium text-white/75 hover:bg-white/18"
                   >
                     Abaikan
                   </button>
@@ -2506,10 +2704,10 @@ export function NotificationInboxSheet({
           >
             <span>
               <span className="block text-xs font-semibold text-white">
-                Template judul &amp; kategori
+                Template notifikasi
               </span>
-              <span className="mt-0.5 block text-[10px] text-white/55">
-                {notificationRules.length} template aktif · atur otomatis notifikasi berikutnya
+              <span className="mt-0.5 block text-[11px] text-white/60">
+                {notificationRules.length} template aktif · isi judul &amp; kategori otomatis
               </span>
             </span>
             {showRules ? (
@@ -2522,7 +2720,7 @@ export function NotificationInboxSheet({
           {showRules && (
             <div className="space-y-3 border-t border-white/10 px-3.5 pb-3.5 pt-3">
               {notificationRules.length === 0 ? (
-                <p className="text-[11px] text-white/60">
+                <p className="text-[11.5px] leading-relaxed text-white/65">
                   Belum ada template. Tambahkan aturan agar judul dan kategori notifikasi terisi
                   otomatis.
                 </p>
@@ -2531,8 +2729,8 @@ export function NotificationInboxSheet({
                   {notificationRules.map((r) => (
                     <div key={r.id} className="flex items-start justify-between gap-2 py-2.5">
                       <div className="min-w-0">
-                        <p className="truncate text-[11px] font-semibold text-white">{r.name}</p>
-                        <p className="mt-0.5 text-[10px] leading-relaxed text-white/60">
+                        <p className="truncate text-xs font-semibold text-white">{r.name}</p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-white/65">
                           {appLabelForPackage(r.app)} · {CATEGORY_META[r.category]?.label ?? r.category}{' '}
                           ·{' '}
                           {r.type === 'auto'
@@ -2541,7 +2739,7 @@ export function NotificationInboxSheet({
                               ? 'pemasukan'
                               : 'pengeluaran'}
                         </p>
-                        <p className="mt-0.5 break-words text-[10px] text-white/55">
+                        <p className="mt-0.5 break-words text-[11px] leading-relaxed text-white/60">
                           Judul: {r.title}
                           {r.keyword.trim() ? ` · Kata kunci: ${r.keyword}` : ''}
                         </p>
@@ -2551,17 +2749,17 @@ export function NotificationInboxSheet({
                           type="button"
                           onClick={() => startEditRule(r)}
                           aria-label={`Ubah template ${r.name}`}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/10 hover:text-white"
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/6 text-white/70 transition hover:bg-white/14 hover:text-white"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <Pencil className="h-4 w-4" />
                         </button>
                         <button
                           type="button"
                           onClick={() => onDeleteRule(r.id)}
                           aria-label={`Hapus template ${r.name}`}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/10 hover:text-rose-200"
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/6 text-white/70 transition hover:bg-rose-500/20 hover:text-rose-200"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
@@ -2573,10 +2771,10 @@ export function NotificationInboxSheet({
                 <button
                   type="button"
                   onClick={openNewRule}
-                  className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 text-xs font-semibold text-white/85 transition hover:bg-white/16"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Tambah Template
+                  <Plus className="h-4 w-4" />
+                  Tambah Template Notifikasi
                 </button>
               ) : (
                 <form
@@ -2587,73 +2785,94 @@ export function NotificationInboxSheet({
                   <p className="text-[11px] font-semibold text-white">
                     {ruleEditingId ? 'Ubah Template' : 'Template Baru'}
                   </p>
-                  <input
-                    type="text"
-                    placeholder="Nama template"
-                    value={ruleName}
-                    onChange={(e) => {
-                      setRuleName(e.target.value);
-                      if (formError) setFormError(null);
-                    }}
-                    className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-[11px] font-medium text-white/70">
+                    Nama template
                     <input
                       type="text"
-                      placeholder="Paket / aplikasi (mis. com.bca atau *)"
-                      value={ruleApp}
+                      placeholder="Misal: Pembayaran QRIS"
+                      value={ruleName}
                       onChange={(e) => {
-                        setRuleApp(e.target.value);
+                        setRuleName(e.target.value);
                         if (formError) setFormError(null);
                       }}
-                      className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+                      className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-white/10 px-2.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
                     />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block text-[11px] font-medium text-white/70">
+                      Aplikasi / paket
+                      <input
+                        type="text"
+                        placeholder="com.bca atau *"
+                        value={ruleApp}
+                        onChange={(e) => {
+                          setRuleApp(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-white/10 px-2.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-white/70">
+                      Kata kunci (opsional)
+                      <input
+                        type="text"
+                        placeholder="pisahkan dengan |"
+                        value={ruleKeyword}
+                        onChange={(e) => setRuleKeyword(e.target.value)}
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-white/10 px-2.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-[11px] font-medium text-white/70">
+                    Judul transaksi
                     <input
                       type="text"
-                      placeholder="Kata kunci (opsional)"
-                      value={ruleKeyword}
-                      onChange={(e) => setRuleKeyword(e.target.value)}
-                      className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+                      placeholder="Pakai {app} / {title}"
+                      value={ruleTitle}
+                      onChange={(e) => {
+                        setRuleTitle(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-white/10 px-2.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
                     />
-                  </div>
-                  <input
-                    type="text"
-                    placeholder="Judul transaksi (pakai {app} / {title})"
-                    value={ruleTitle}
-                    onChange={(e) => {
-                      setRuleTitle(e.target.value);
-                      if (formError) setFormError(null);
-                    }}
-                    className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
-                  />
+                  </label>
                   <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={ruleCategory}
-                      onChange={(e) => setRuleCategory(e.target.value as CategoryKey)}
-                      className="w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-2 text-xs text-white focus:outline-none"
-                    >
-                      {categoryOptions.map((k) => (
-                        <option key={k} value={k}>
-                          {CATEGORY_META[k].label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={ruleType}
-                      onChange={(e) =>
-                        setRuleType(e.target.value as NotificationRule['type'])
-                      }
-                      className="w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-2 text-xs text-white focus:outline-none"
-                    >
-                      <option value="auto">Tipe otomatis</option>
-                      <option value="expense">Pengeluaran</option>
-                      <option value="income">Pemasukan</option>
-                    </select>
+                    <label className="block text-[11px] font-medium text-white/70">
+                      Tipe
+                      <select
+                        value={ruleType}
+                        onChange={(e) => {
+                          const nextType = e.target.value as NotificationRule['type'];
+                          setRuleType(nextType);
+                          if (nextType === 'income') setRuleCategory('pemasukan');
+                          else if (ruleCategory === 'pemasukan') setRuleCategory('lainnya');
+                        }}
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 text-xs text-white focus:outline-none"
+                      >
+                        <option value="auto">Tipe otomatis</option>
+                        <option value="expense">Pengeluaran</option>
+                        <option value="income">Pemasukan</option>
+                      </select>
+                    </label>
+                    <label className="block text-[11px] font-medium text-white/70">
+                      Kategori
+                      <select
+                        value={ruleCategory}
+                        onChange={(e) => setRuleCategory(e.target.value as CategoryKey)}
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 text-xs text-white focus:outline-none"
+                      >
+                        {ruleCategoryOptions.map((k) => (
+                          <option key={k} value={k}>
+                            {CATEGORY_META[k].label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
                   {formError && (
                     <p
                       role="alert"
-                      className={`rounded-lg border px-2.5 py-2 text-[10px] font-medium ${
+                      className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium ${
                         isLight
                           ? 'border-rose-500/40 bg-rose-50/95 text-rose-800'
                           : 'border-rose-400/30 bg-rose-500/15 text-rose-200'
@@ -2665,7 +2884,7 @@ export function NotificationInboxSheet({
                   <div className="flex gap-2">
                     <button
                       type="submit"
-                      className="min-h-[36px] flex-1 rounded-xl px-3 text-xs font-semibold text-slate-950 transition hover:brightness-110"
+                      className="min-h-[44px] flex-1 rounded-xl px-3 text-xs font-semibold text-slate-950 transition hover:brightness-110"
                       style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
                     >
                       {ruleEditingId ? 'Perbarui Template' : 'Simpan Template'}
@@ -2676,7 +2895,7 @@ export function NotificationInboxSheet({
                         resetRuleForm();
                         setRuleFormOpen(false);
                       }}
-                      className="min-h-[36px] rounded-xl border border-white/18 bg-white/8 px-3 text-xs font-medium text-white/75 hover:bg-white/16"
+                      className="min-h-[44px] rounded-xl border border-white/18 bg-white/8 px-4 text-xs font-medium text-white/75 hover:bg-white/16"
                     >
                       Batal
                     </button>
@@ -2853,7 +3072,7 @@ export function SubscriptionsSheet({
   );
 }
 
-/* ================= POS TEMPLATES SHEET ================= */
+/* ================= TEMPLATE CATAT CEPAT SHEET ================= */
 export function TemplatesSheet({
   templates,
   accounts,
@@ -2861,6 +3080,7 @@ export function TemplatesSheet({
   tier,
   onClose,
   onAdd,
+  onUpdate,
   onDelete,
 }: {
   templates: PosTemplate[];
@@ -2869,101 +3089,253 @@ export function TemplatesSheet({
   tier: AndroidTier;
   onClose: () => void;
   onAdd: (t: Omit<PosTemplate, 'id'>) => void;
+  onUpdate: (id: string, patch: Partial<Omit<PosTemplate, 'id'>>) => void;
   onDelete: (id: string) => void;
 }) {
   const isLight = useThemeMode() === 'light';
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
+  const [title, setTitle] = useState('');
+  const [type, setType] = useState<TransactionType>('expense');
+  const [category, setCategory] = useState<CategoryKey>('makan');
   const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState<PosTemplate['category']>('makan');
+  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleAdd = (e: React.FormEvent) => {
+  const resetForm = () => {
+    setEditingId(null);
+    setName('');
+    setTitle('');
+    setType('expense');
+    setCategory('makan');
+    setAmount('');
+    setAccountId(accounts[0]?.id ?? '');
+    setErrorMsg(null);
+  };
+
+  const startEdit = (t: PosTemplate) => {
+    setEditingId(t.id);
+    setName(t.name);
+    setTitle(t.title || t.name);
+    setType(t.type);
+    setCategory(categoryForType(t.type, t.category));
+    setAmount(t.amount > 0 ? String(t.amount) : '');
+    setAccountId(
+      t.accountId && accounts.some((a) => a.id === t.accountId)
+        ? t.accountId
+        : accounts[0]?.id ?? ''
+    );
+    setErrorMsg(null);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const num = Number(amount.replace(/[^\d]/g, ''));
-    if (!name.trim()) {
+    const finalName = name.trim();
+    if (!finalName) {
       setErrorMsg('Nama template wajib diisi.');
       return;
     }
-    if (!num) {
-      setErrorMsg('Nominal harus lebih dari Rp0.');
-      return;
-    }
+    const num = Number(amount.replace(/[^\d]/g, '')) || 0;
     setErrorMsg(null);
-    onAdd({
-      name: name.trim(),
+    const payload: Omit<PosTemplate, 'id'> = {
+      name: finalName,
+      title: title.trim() || finalName,
+      type,
+      category: categoryForType(type, category),
       amount: num,
-      category,
-      accountId: accounts[0]?.id ?? 'blu',
-    });
-    setName('');
-    setAmount('');
+      accountId: accounts.some((a) => a.id === accountId)
+        ? accountId
+        : accounts[0]?.id ?? '',
+    };
+    if (editingId) onUpdate(editingId, payload);
+    else onAdd(payload);
+    resetForm();
   };
 
   return (
     <GlassSheet
-      title="Pintasan Catat Cepat"
-      subtitle="Sekali ketuk untuk isi otomatis saat membuka Catat"
+      title="Template Catat Cepat"
+      subtitle="Simpan judul, jenis, kategori, nominal, dan akun untuk semua menu catat"
       config={config}
       tier={tier}
       onClose={onClose}
     >
       <div className="space-y-4">
-        <div className="divide-y divide-white/10">
-          {templates.map((t) => (
-            <div key={t.id} className="flex items-center justify-between py-2.5">
-              <div>
-                <p className="text-sm font-semibold text-white">{t.name}</p>
-                <p className="text-[11px] text-white/65 tabular-nums">
-                  {CATEGORY_META[t.category].label} · {formatRupiah(t.amount)}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label={`Hapus ${t.name}`}
-                onClick={() => onDelete(t.id)}
-                className="p-1.5 text-white/55 hover:text-rose-200"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
+        {templates.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-white/20 px-4 py-6 text-center">
+            <p className="text-sm font-semibold text-white">Belum ada template</p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-white/65">
+              Buat template di bawah, atau simpan langsung dari isian menu Catat, Catat Suara,
+              dan Scan Struk.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-white/10">
+            {templates.map((t) => {
+              const acc = accounts.find((a) => a.id === t.accountId);
+              return (
+                <div key={t.id} className="flex items-start justify-between gap-2 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-white">
+                      {t.title || t.name}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-white/65">
+                      {t.name !== (t.title || t.name) ? `${t.name} · ` : ''}
+                      {templateTypeLabel(t.type)} · {CATEGORY_META[t.category]?.label ?? t.category}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-white/55 tabular-nums">
+                      {t.amount > 0 ? formatRupiah(t.amount) : 'Nominal diisi manual'}
+                      {acc ? ` · ${acc.bank}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Ubah template ${t.name}`}
+                      onClick={() => startEdit(t)}
+                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white/75 transition hover:bg-white/18"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Hapus template ${t.name}`}
+                      onClick={() => {
+                        onDelete(t.id);
+                        if (editingId === t.id) resetForm();
+                      }}
+                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white/75 transition hover:bg-rose-500/20 hover:text-rose-200"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
-        <form onSubmit={handleAdd} noValidate className="space-y-2 border-t border-white/15 pt-3">
-          <div className="grid grid-cols-2 gap-2">
+        <form
+          onSubmit={handleSubmit}
+          noValidate
+          className="space-y-3 rounded-2xl border border-white/15 bg-white/5 p-3.5"
+        >
+          <p className="text-xs font-semibold text-white">
+            {editingId ? 'Ubah Template' : 'Template Baru'}
+          </p>
+
+          <label className="block text-[11px] font-medium text-white/70">
+            Nama template
             <input
               type="text"
-              placeholder="Nama template"
+              placeholder="Misal: Kopi pagi"
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
                 if (errorMsg) setErrorMsg(null);
               }}
-              className="rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-white/20 bg-white/10 px-3 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
             />
+          </label>
+
+          <label className="block text-[11px] font-medium text-white/70">
+            Judul transaksi
             <input
               type="text"
-              inputMode="numeric"
-              placeholder="Nominal"
-              value={amount}
-              onChange={(e) => {
-                setAmount(e.target.value.replace(/[^\d]/g, ''));
-                if (errorMsg) setErrorMsg(null);
-              }}
-              className="rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white tabular-nums placeholder-white/45 focus:outline-none"
+              placeholder="Kosongkan = pakai nama template"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-white/20 bg-white/10 px-3 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
             />
+          </label>
+
+          <div>
+            <p className="mb-1 text-[11px] font-medium text-white/70">Jenis transaksi</p>
+            <div className="grid grid-cols-3 gap-1 rounded-full border border-white/15 bg-white/8 p-1">
+              {(
+                [
+                  { id: 'expense', label: 'Keluar' },
+                  { id: 'income', label: 'Masuk' },
+                  { id: 'transfer', label: 'Transfer' },
+                ] as const
+              ).map((opt) => {
+                const active = type === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setType(opt.id)}
+                    className={`min-h-[36px] rounded-full text-xs font-semibold transition-colors ${
+                      active
+                        ? opt.id === 'income'
+                          ? 'bg-emerald-500/85 text-white'
+                          : opt.id === 'transfer'
+                            ? 'bg-purple-400/85 text-slate-950'
+                            : 'bg-white/25 text-white'
+                        : 'text-white/70 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value as PosTemplate['category'])}
-            className="w-full rounded-xl border border-white/20 bg-slate-900/90 px-3 py-2 text-xs text-white focus:outline-none"
-          >
-            {BUDGET_CATEGORY_KEYS.map((k) => (
-              <option key={k} value={k}>
-                {CATEGORY_META[k].label}
-              </option>
-            ))}
-          </select>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-[11px] font-medium text-white/70">
+              Kategori
+              {type === 'expense' ? (
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as CategoryKey)}
+                  className="mt-1 min-h-[40px] w-full rounded-xl border border-white/20 bg-slate-900/90 px-2.5 text-xs text-white focus:border-white/50 focus:outline-none"
+                >
+                  {BUDGET_CATEGORY_KEYS.map((k) => (
+                    <option key={k} value={k}>
+                      {CATEGORY_META[k].label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="mt-1 flex min-h-[40px] items-center rounded-xl border border-white/15 bg-white/5 px-2.5 text-xs text-white/75">
+                  {CATEGORY_META[categoryForType(type, category)].label}
+                </span>
+              )}
+            </label>
+            <label className="block text-[11px] font-medium text-white/70">
+              Nominal (opsional)
+              <input
+                type="text"
+                inputMode="numeric"
+                placeholder="Kosong = isi manual"
+                value={amount}
+                onChange={(e) => {
+                  setAmount(e.target.value.replace(/[^\d]/g, ''));
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                className="mt-1 min-h-[40px] w-full rounded-xl border border-white/20 bg-white/10 px-3 text-xs text-white tabular-nums placeholder-white/45 focus:border-white/50 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <label className="block text-[11px] font-medium text-white/70">
+            Akun
+            <select
+              value={accountId}
+              onChange={(e) => setAccountId(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-white/20 bg-slate-900/90 px-2.5 text-xs text-white focus:border-white/50 focus:outline-none"
+            >
+              {accounts.length === 0 && <option value="">Belum ada akun</option>}
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.bank} — {acc.kind}
+                </option>
+              ))}
+            </select>
+          </label>
+
           {errorMsg && (
             <p
               role="alert"
@@ -2976,14 +3348,35 @@ export function TemplatesSheet({
               {errorMsg}
             </p>
           )}
-          <button
-            type="submit"
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
-            style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Pintasan
-          </button>
+
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl text-xs font-semibold text-slate-950 transition hover:brightness-110"
+              style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
+            >
+              {editingId ? (
+                <>
+                  <Check className="h-4 w-4" />
+                  Perbarui Template
+                </>
+              ) : (
+                <>
+                  <Plus className="h-4 w-4" />
+                  Tambah Template
+                </>
+              )}
+            </button>
+            {editingId && (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-white/18 bg-white/8 px-3 text-xs font-medium text-white/80 transition hover:bg-white/16"
+              >
+                Batal
+              </button>
+            )}
+          </div>
         </form>
       </div>
     </GlassSheet>

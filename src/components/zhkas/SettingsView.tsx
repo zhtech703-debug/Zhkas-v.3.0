@@ -1021,7 +1021,7 @@ export function SettingsView({
                 isLight ? 'text-rose-800' : 'text-rose-100/80'
               }`}
             >
-              Rekening, transaksi, budget, pinjaman, langganan, pintasan, profil, dan
+              Rekening, transaksi, budget, pinjaman, langganan, template catat, profil, dan
               setelan privasi akan dikembalikan ke kondisi awal (tema tampilan tetap).
               Tindakan ini tidak dapat dibatalkan.
             </p>
