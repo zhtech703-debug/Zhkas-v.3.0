@@ -271,8 +271,15 @@ export default function App() {
     | 'importExcel'
   >(null);
 
+  // Riwayat tab agar tombol/gesture kembali Android mundur ke menu sebelumnya.
+  const tabStackRef = useRef<ZhKasTab[]>([activeTab]);
+  useEffect(() => {
+    const stack = tabStackRef.current;
+    if (stack[stack.length - 1] !== activeTab) stack.push(activeTab);
+  }, [activeTab]);
+
   // Tombol kembali (gesture/back) Android: tutup sheet/modal berturut-turut,
-  // baru keluar aplikasi bila sudah di layar utama.
+  // lalu mundur ke tab sebelumnya, baru keluar aplikasi bila di menu awal.
   useEffect(() => {
     if (!CapacitorApp) return;
     let unsub: (() => void) | null = null;
@@ -299,7 +306,37 @@ export default function App() {
         setPayDebtTarget(null);
         return;
       }
-      // 3. Sudah di root: keluar aplikasi
+      // 3. Filter akun aktif: bersihkan dan mundur ke tab sebelumnya.
+      if (accountFilter) {
+        setAccountFilter(null);
+        if (activeTab !== 'account') {
+          const stack = tabStackRef.current;
+          stack.pop();
+          const prev = stack[stack.length - 1];
+          setActiveTab(prev ?? 'account');
+        }
+        return;
+      }
+      // 4. Kembali ke tab/menu sebelumnya bila ada riwayat.
+      const stack = tabStackRef.current;
+      if (stack.length > 1) {
+        stack.pop();
+        const prev = stack[stack.length - 1];
+        if (prev) {
+          setActiveTab(prev);
+          return;
+        }
+      }
+      // Sub-tab tanpa riwayat (mis. pinjaman/settings) kembali ke akun.
+      if (activeTab === 'settings' || activeTab === 'pinjaman') {
+        setActiveTab('account');
+        return;
+      }
+      if (activeTab !== 'home') {
+        setActiveTab('home');
+        return;
+      }
+      // 5. Sudah di menu utama: keluar aplikasi
       void CapacitorApp.exitApp();
     }).then((sub) => {
       unsub = () => sub.remove?.();
@@ -308,7 +345,7 @@ export default function App() {
       unsub?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSheet, addTxState, selectedTx, debtSheetState, payDebtTarget]);
+  }, [activeSheet, addTxState, selectedTx, debtSheetState, payDebtTarget, accountFilter, activeTab]);
 
   // Toast with optional Undo action
   const [toastState, setToastState] = useState<{ msg: string; onUndo?: () => void } | null>(null);
@@ -1146,7 +1183,9 @@ export default function App() {
       {activeSheet === 'notifications' && (
         <NotificationInboxSheet
           notifications={store.notifications}
+          notificationRules={store.notificationRules}
           blockedOtp={store.blockedOtp}
+          accounts={store.accounts}
           config={glassConfig}
           tier={tier}
           onClose={() => setActiveSheet(null)}
@@ -1158,7 +1197,20 @@ export default function App() {
             store.dismissNotification(id);
             showToast('Notifikasi diabaikan');
           }}
+          onUpdate={store.updateNotification}
           onLoadPending={store.loadPendingNotifications}
+          onAddRule={(rule) => {
+            store.addNotificationRule(rule);
+            showToast('Template notifikasi disimpan');
+          }}
+          onUpdateRule={(id, patch) => {
+            store.updateNotificationRule(id, patch);
+            showToast('Template notifikasi diperbarui');
+          }}
+          onDeleteRule={(id) => {
+            store.deleteNotificationRule(id);
+            showToast('Template notifikasi dihapus');
+          }}
         />
       )}
 

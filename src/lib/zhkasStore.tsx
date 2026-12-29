@@ -15,6 +15,7 @@ import {
   INITIAL_ACCOUNTS,
   LEGACY_DEMO_ACCOUNTS,
   NotificationCandidate,
+  NotificationRule,
   PosTemplate,
   SubscriptionItem,
   TransactionItem,
@@ -23,7 +24,12 @@ import {
 } from '../data/zhkasData';
 import { BackupState, formatCloudDate } from './cloud';
 import { sameLocalDay } from './format';
-import { getPendingNotificationItems } from './notificationCapture';
+import {
+  clearPendingNotificationItems,
+  dismissNotificationItem,
+  getPendingNotificationItems,
+} from './notificationCapture';
+import { DEFAULT_NOTIFICATION_RULES, evaluateNotification } from './notificationRules';
 
 const STORAGE_KEY = 'zhkas_app_state_v1';
 
@@ -34,6 +40,7 @@ interface PersistedState {
   templates: PosTemplate[];
   subscriptions: SubscriptionItem[];
   notifications: NotificationCandidate[];
+  notificationRules: NotificationRule[];
   blockedOtp: number;
   budgets: Record<BudgetCategoryKey, number>;
   profile: UserProfile;
@@ -49,6 +56,7 @@ function createInitialState(): PersistedState {
     templates: [],
     subscriptions: [],
     notifications: [],
+    notificationRules: DEFAULT_NOTIFICATION_RULES.map((r) => ({ ...r })),
     blockedOtp: 0,
     budgets: { ...DEFAULT_BUDGETS },
     profile: { ...DEFAULT_PROFILE },
@@ -108,6 +116,9 @@ function loadState(): PersistedState {
           templates: Array.isArray(parsed.templates) ? parsed.templates : [],
           subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          notificationRules: Array.isArray(parsed.notificationRules)
+            ? parsed.notificationRules
+            : DEFAULT_NOTIFICATION_RULES.map((r) => ({ ...r })),
           blockedOtp: typeof parsed.blockedOtp === 'number' ? parsed.blockedOtp : 0,
           budgets: { ...DEFAULT_BUDGETS, ...parsed.budgets },
           profile: { ...DEFAULT_PROFILE, ...parsed.profile },
@@ -628,6 +639,7 @@ export function useZhKasStore() {
   }, []);
 
   const recordNotificationAsTx = useCallback((id: string) => {
+    void dismissNotificationItem(id);
     setState((prev) => {
       const notif = prev.notifications.find((n) => n.id === id);
       if (!notif) return prev;
@@ -649,7 +661,21 @@ export function useZhKasStore() {
     });
   }, []);
 
+  const updateNotification = useCallback(
+    (
+      id: string,
+      patch: Partial<Pick<NotificationCandidate, 'title' | 'category' | 'type' | 'accountId'>>
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+      }));
+    },
+    []
+  );
+
   const dismissNotification = useCallback((id: string) => {
+    void dismissNotificationItem(id);
     setState((prev) => ({
       ...prev,
       notifications: prev.notifications.filter((n) => n.id !== id),
@@ -658,43 +684,60 @@ export function useZhKasStore() {
 
   const loadPendingNotifications = useCallback(async () => {
     const items = await getPendingNotificationItems();
-    if (items.length === 0) return;
-    const now = new Date();
-    const additions: NotificationCandidate[] = [];
-    const existingIds = new Set(state.notifications.map((n) => n.id));
-    for (const it of items) {
-      if (existingIds.has(it.id)) continue;
-      const d = new Date(it.postedAt || now.getTime());
-      const body = (it.text || it.title || '').trim();
-      const name = (it.title || it.packageName || 'Notifikasi').trim();
-      const lower = `${name} ${body}`.toLowerCase();
-      const type = /\b(masuk|kredit|setor|transfer masuk|pemasukan|saldo bertambah)\b/.test(lower)
-        ? 'income'
-        : 'expense';
-      const amount = Math.max(0, parseInt(String(it.text || '').replace(/\D/g, ''), 10) || 0);
-      const acct = state.accounts.find((a) => lower.includes(a.bank.toLowerCase()));
-      const letter = name.charAt(0).toUpperCase();
-      additions.push({
-        id: it.id,
-        app: it.packageName,
-        letter,
-        color: '#3B82F6',
-        title: name,
-        time: new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(d),
-        text: body,
-        amount,
-        type,
-        category: 'lainnya',
-        accountId: acct?.id ?? '',
-      });
-      existingIds.add(it.id);
-    }
-    if (additions.length === 0) return;
+    if (!items || items.length === 0) return;
+    // Tandai sudah diproses di sisi native agar tidak menumpuk / muncul ulang.
+    for (const it of items) void dismissNotificationItem(it.id);
+    setState((prev) => {
+      const existingIds = new Set(prev.notifications.map((n) => n.id));
+      const additions: NotificationCandidate[] = [];
+      let blocked = 0;
+      for (const it of items) {
+        if (!it?.id || existingIds.has(it.id)) continue;
+        const evaluation = evaluateNotification(it, prev.notificationRules ?? [], prev.accounts);
+        if (evaluation.kind === 'candidate') {
+          additions.push(evaluation.candidate);
+          existingIds.add(it.id);
+        } else if (evaluation.kind === 'blocked') {
+          blocked += 1;
+        }
+      }
+      if (additions.length === 0 && blocked === 0) return prev;
+      return {
+        ...prev,
+        notifications: [...additions, ...prev.notifications].slice(0, 120),
+        blockedOtp: prev.blockedOtp + blocked,
+      };
+    });
+  }, []);
+
+  const addNotificationRule = useCallback((rule: Omit<NotificationRule, 'id'>) => {
     setState((prev) => ({
       ...prev,
-      notifications: [...additions, ...prev.notifications],
+      notificationRules: [
+        ...prev.notificationRules,
+        { ...rule, id: `nrule-${Date.now().toString(36)}` },
+      ],
     }));
-  }, [state.accounts, state.notifications]);
+  }, []);
+
+  const updateNotificationRule = useCallback(
+    (id: string, patch: Partial<Omit<NotificationRule, 'id'>>) => {
+      setState((prev) => ({
+        ...prev,
+        notificationRules: prev.notificationRules.map((r) =>
+          r.id === id ? { ...r, ...patch } : r
+        ),
+      }));
+    },
+    []
+  );
+
+  const deleteNotificationRule = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      notificationRules: prev.notificationRules.filter((r) => r.id !== id),
+    }));
+  }, []);
 
   const updateBudget = useCallback((category: BudgetCategoryKey, amount: number) => {
     setState((prev) => ({
@@ -813,6 +856,9 @@ export function useZhKasStore() {
           templates: Array.isArray(p.templates) ? p.templates : [],
           subscriptions: Array.isArray(p.subscriptions) ? p.subscriptions : [],
           notifications: Array.isArray(p.notifications) ? p.notifications : [],
+          notificationRules: Array.isArray(p.notificationRules)
+            ? p.notificationRules
+            : DEFAULT_NOTIFICATION_RULES.map((r) => ({ ...r })),
           blockedOtp: typeof p.blockedOtp === 'number' ? p.blockedOtp : 0,
           budgets: { ...DEFAULT_BUDGETS, ...(p.budgets ?? {}) },
           profile: { ...DEFAULT_PROFILE, ...(p.profile ?? {}) },
@@ -830,6 +876,7 @@ export function useZhKasStore() {
   }, []);
 
   const resetAllData = useCallback(() => {
+    void clearPendingNotificationItems();
     setState(createInitialState());
   }, []);
 
@@ -909,8 +956,12 @@ export function useZhKasStore() {
     deleteSubscription,
     restoreSubscription,
     recordNotificationAsTx,
+    updateNotification,
     dismissNotification,
     loadPendingNotifications,
+    addNotificationRule,
+    updateNotificationRule,
+    deleteNotificationRule,
     updateBudget,
     applyBudgetPreset503020,
     updateProfile,

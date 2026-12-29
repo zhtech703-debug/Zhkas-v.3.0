@@ -116,7 +116,10 @@ export interface SubscriptionItem {
 
 export interface NotificationCandidate {
   id: string;
+  /** Nama aplikasi yang mudah dibaca, mis. "BCA", "GoPay". */
   app: string;
+  /** Nama paket Android asli, mis. "com.bca". */
+  packageName?: string;
   letter: string;
   color: string;
   title: string;
@@ -126,6 +129,25 @@ export interface NotificationCandidate {
   type: 'income' | 'expense';
   category: CategoryKey;
   accountId: string;
+}
+
+export type NotificationRuleType = 'auto' | 'income' | 'expense';
+
+/**
+ * Template/aturan yang mengubah judul dan kategori notifikasi masuk menjadi
+ * transaksi. Pengguna dapat mengatur dan menyimpannya sebagai template.
+ */
+export interface NotificationRule {
+  id: string;
+  name: string;
+  /** Nama paket Android, label aplikasi, atau "*" untuk semua aplikasi. */
+  app: string;
+  /** Kata kunci opsional (pisahkan beberapa dengan "|" atau koma). */
+  keyword: string;
+  /** Judul transaksi; mendukung placeholder {app} dan {title}. */
+  title: string;
+  category: CategoryKey;
+  type: NotificationRuleType;
 }
 
 export interface UserProfile {

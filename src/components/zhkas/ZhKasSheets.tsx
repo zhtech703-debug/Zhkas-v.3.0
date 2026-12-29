@@ -32,6 +32,7 @@ import {
   DebtDirection,
   DebtItem,
   NotificationCandidate,
+  NotificationRule,
   PosTemplate,
   SubscriptionItem,
   TransactionItem,
@@ -57,6 +58,7 @@ import {
   openNotificationListenerSettings,
   setNotificationCaptureEnabled,
 } from '../../lib/notificationCapture';
+import { appLabelForPackage } from '../../lib/notificationRules';
 import {
   NewAccountPayload,
   NewDebtPayload,
@@ -2101,22 +2103,37 @@ export function BudgetSheet({
 /* ================= NOTIFICATION INBOX SHEET ================= */
 export function NotificationInboxSheet({
   notifications,
+  notificationRules,
   blockedOtp,
+  accounts,
   config,
   tier,
   onClose,
   onRecord,
   onDismiss,
+  onUpdate,
   onLoadPending,
+  onAddRule,
+  onUpdateRule,
+  onDeleteRule,
 }: {
   notifications: NotificationCandidate[];
+  notificationRules: NotificationRule[];
   blockedOtp: number;
+  accounts: BankAccount[];
   config: GlassConfig;
   tier: AndroidTier;
   onClose: () => void;
   onRecord: (id: string) => void;
   onDismiss: (id: string) => void;
+  onUpdate: (
+    id: string,
+    patch: Partial<Pick<NotificationCandidate, 'title' | 'category' | 'type' | 'accountId'>>
+  ) => void;
   onLoadPending?: () => Promise<void>;
+  onAddRule: (rule: Omit<NotificationRule, 'id'>) => void;
+  onUpdateRule: (id: string, patch: Partial<Omit<NotificationRule, 'id'>>) => void;
+  onDeleteRule: (id: string) => void;
 }) {
   const isLight = useThemeMode() === 'light';
   const [status, setStatus] = useState<{
@@ -2124,25 +2141,121 @@ export function NotificationInboxSheet({
     enabled: boolean;
     captureEnabled: boolean;
   } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [showRules, setShowRules] = useState(false);
+  const [ruleFormOpen, setRuleFormOpen] = useState(false);
+  const [ruleEditingId, setRuleEditingId] = useState<string | null>(null);
+  const [ruleName, setRuleName] = useState('');
+  const [ruleApp, setRuleApp] = useState('*');
+  const [ruleKeyword, setRuleKeyword] = useState('');
+  const [ruleTitle, setRuleTitle] = useState('');
+  const [ruleCategory, setRuleCategory] = useState<CategoryKey>('lainnya');
+  const [ruleType, setRuleType] = useState<NotificationRule['type']>('auto');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const categoryOptions = Object.keys(CATEGORY_META) as CategoryKey[];
+
+  const refresh = async () => {
+    setChecking(true);
+    try {
+      const s = await getNotificationCaptureStatus();
+      setStatus(s);
+      if (s.captureEnabled) await onLoadPending?.();
+    } finally {
+      setChecking(false);
+    }
+  };
 
   useEffect(() => {
-    void getNotificationCaptureStatus().then((s) => {
-      setStatus(s);
-      // Saat sheet dibuka dan capture aktif, muat notifikasi tertunda segera
-      if (s.captureEnabled) {
-        void onLoadPending?.();
-      }
-    });
-  }, [onLoadPending]);
+    void refresh();
+    // Hanya saat sheet dibuka; refresh manual tersedia lewat tombol Segarkan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleToggle = async (val: boolean) => {
     const next = await setNotificationCaptureEnabled(val);
     setStatus(next);
-    // Saat capture diaktifkan dari dalam sheet, muat notifikasi tertunda segera
-    if (val) {
-      void onLoadPending?.();
-    }
+    if (val) await onLoadPending?.();
   };
+
+  const resetRuleForm = () => {
+    setRuleEditingId(null);
+    setRuleName('');
+    setRuleApp('*');
+    setRuleKeyword('');
+    setRuleTitle('');
+    setRuleCategory('lainnya');
+    setRuleType('auto');
+    setFormError(null);
+  };
+
+  const openNewRule = () => {
+    resetRuleForm();
+    setShowRules(true);
+    setRuleFormOpen(true);
+  };
+
+  const startEditRule = (r: NotificationRule) => {
+    setRuleEditingId(r.id);
+    setRuleName(r.name);
+    setRuleApp(r.app);
+    setRuleKeyword(r.keyword);
+    setRuleTitle(r.title);
+    setRuleCategory(r.category);
+    setRuleType(r.type);
+    setFormError(null);
+    setShowRules(true);
+    setRuleFormOpen(true);
+  };
+
+  const ruleFromCard = (n: NotificationCandidate) => {
+    resetRuleForm();
+    setRuleName(`${n.app} — ${n.title}`);
+    setRuleApp(n.packageName || n.app);
+    setRuleKeyword('');
+    setRuleTitle(n.title);
+    setRuleCategory(n.category);
+    setRuleType(n.type);
+    setShowRules(true);
+    setRuleFormOpen(true);
+  };
+
+  const handleRuleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ruleName.trim()) {
+      setFormError('Nama template wajib diisi.');
+      return;
+    }
+    if (!ruleApp.trim()) {
+      setFormError('Aplikasi / paket wajib diisi (gunakan * untuk semua aplikasi).');
+      return;
+    }
+    if (!ruleTitle.trim()) {
+      setFormError('Judul transaksi wajib diisi.');
+      return;
+    }
+    const payload: Omit<NotificationRule, 'id'> = {
+      name: ruleName.trim(),
+      app: ruleApp.trim(),
+      keyword: ruleKeyword.trim(),
+      title: ruleTitle.trim(),
+      category: ruleCategory,
+      type: ruleType,
+    };
+    if (ruleEditingId) onUpdateRule(ruleEditingId, payload);
+    else onAddRule(payload);
+    resetRuleForm();
+    setRuleFormOpen(false);
+  };
+
+  const statusHint = !status?.supported
+    ? 'Deteksi otomatis hanya tersedia di aplikasi Android.'
+    : !status.captureEnabled
+      ? 'Deteksi sedang nonaktif.'
+      : status.enabled
+        ? 'Izin aktif — menunggu notifikasi transaksi.'
+        : 'Izin belum diberikan.';
 
   return (
     <GlassSheet
@@ -2150,7 +2263,7 @@ export function NotificationInboxSheet({
       subtitle={
         blockedOtp > 0
           ? `${blockedOtp} pesan OTP & promo disaring otomatis`
-          : 'Deteksi transaksi otomatis aktif di versi Android native'
+          : 'Deteksi transaksi otomatis untuk bank & e-wallet'
       }
       config={config}
       tier={tier}
@@ -2158,7 +2271,7 @@ export function NotificationInboxSheet({
     >
       <div className="space-y-4">
         {/* Android Native Control */}
-        {status?.supported && (
+        {status?.supported ? (
           <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -2166,30 +2279,74 @@ export function NotificationInboxSheet({
                 <p className="mt-0.5 text-[10px] leading-relaxed text-white/55">
                   Baca notifikasi bank & e-wallet untuk mencatat transaksi lebih cepat.
                 </p>
+                <p
+                  className={`mt-1 text-[10px] font-semibold ${
+                    status.captureEnabled && status.enabled ? 'text-emerald-200' : 'text-amber-200/90'
+                  }`}
+                >
+                  {statusHint}
+                </p>
               </div>
-              <input
-                type="checkbox"
-                checked={status.captureEnabled}
-                onChange={(e) => handleToggle(e.target.checked)}
-                className="h-4 w-4 shrink-0 rounded accent-white"
-              />
+              <button
+                type="button"
+                role="switch"
+                aria-checked={status.captureEnabled}
+                aria-label="Deteksi otomatis notifikasi"
+                onClick={() => void handleToggle(!status.captureEnabled)}
+                className={`relative h-7 w-12 shrink-0 rounded-full border transition-colors ${
+                  status.captureEnabled
+                    ? 'border-emerald-400/50 bg-emerald-500/70'
+                    : 'border-white/20 bg-white/15'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                    status.captureEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
             </div>
 
             {status.captureEnabled && !status.enabled && (
               <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
                 <p className="text-[10px] leading-relaxed text-amber-200/90">
                   Izin sistem diperlukan agar ZhKas bisa membaca notifikasi. Pilih &ldquo;ZhKas
-                  Notification Capture&rdquo; di halaman berikutnya.
+                  Notification Capture&rdquo; di halaman berikutnya, lalu kembali ke sini.
                 </p>
                 <button
                   type="button"
-                  onClick={openNotificationListenerSettings}
+                  onClick={() => void openNotificationListenerSettings()}
                   className="inline-flex min-h-[32px] w-full items-center justify-center rounded-xl bg-amber-400/20 px-3 text-[10px] font-bold text-amber-100 transition hover:bg-amber-400/30"
                 >
                   Buka Pengaturan Izin
                 </button>
               </div>
             )}
+
+            <div className="mt-3 flex items-center gap-2 border-t border-white/10 pt-3">
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                disabled={checking}
+                className="inline-flex min-h-[32px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 px-3 text-[10px] font-semibold text-white/85 transition hover:bg-white/16 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3 w-3 ${checking ? 'animate-spin' : ''}`} />
+                Segarkan Notifikasi
+              </button>
+              {status.enabled && (
+                <button
+                  type="button"
+                  onClick={() => void openNotificationListenerSettings()}
+                  className="inline-flex min-h-[32px] items-center justify-center rounded-xl border border-white/18 bg-white/8 px-3 text-[10px] font-semibold text-white/85 transition hover:bg-white/16"
+                >
+                  Pengaturan Izin
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-white/10 bg-white/5 px-3.5 py-3 text-[11px] text-white/70">
+            Deteksi otomatis notifikasi hanya tersedia di aplikasi Android.
           </div>
         )}
 
@@ -2200,52 +2357,335 @@ export function NotificationInboxSheet({
 
         {notifications.length === 0 ? (
           <p className="py-6 text-center text-xs text-white/70">
-            Belum ada notifikasi transaksi baru.
+            {status?.supported && status.captureEnabled && status.enabled
+              ? 'Belum ada notifikasi transaksi. Lakukan transfer/pembayaran lalu tekan Segarkan.'
+              : 'Belum ada notifikasi transaksi baru.'}
           </p>
         ) : (
-          notifications.map((n) => (
-            <div
-              key={n.id}
-              className="space-y-2.5 rounded-2xl border border-white/15 bg-white/8 p-3.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
-                    style={{ backgroundColor: n.color }}
-                  >
-                    {n.letter}
-                  </span>
-                  <div>
-                    <p className="text-xs font-semibold text-white">
-                      {n.app} · {n.title}
-                    </p>
-                    <p className="text-[10px] text-white/60">{n.time}</p>
+          notifications.map((n) => {
+            const editing = editingId === n.id;
+            return (
+              <div
+                key={n.id}
+                className="space-y-2.5 rounded-2xl border border-white/15 bg-white/8 p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
+                      style={{ backgroundColor: n.color }}
+                    >
+                      {n.letter}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-white">
+                        {n.app} · {n.title}
+                      </p>
+                      <p className="text-[10px] text-white/60">
+                        {n.time} · {CATEGORY_META[n.category]?.label ?? n.category}
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingId(editing ? null : n.id)}
+                    aria-label={`Atur ${n.title}`}
+                    aria-expanded={editing}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white/75 transition hover:bg-white/18"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="text-xs leading-relaxed text-white/80">{n.text}</p>
+
+                {editing && (
+                  <div className="space-y-2 rounded-xl border border-white/12 bg-white/5 p-2.5">
+                    <label className="block text-[10px] font-medium text-white/70">
+                      Judul transaksi
+                      <input
+                        type="text"
+                        value={n.title}
+                        onChange={(e) => onUpdate(n.id, { title: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-1.5 text-xs text-white placeholder-white/45 focus:border-white/50 focus:outline-none"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block text-[10px] font-medium text-white/70">
+                        Kategori
+                        <select
+                          value={n.category}
+                          onChange={(e) =>
+                            onUpdate(n.id, { category: e.target.value as CategoryKey })
+                          }
+                          className="mt-1 w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-1.5 text-xs text-white focus:outline-none"
+                        >
+                          {categoryOptions.map((k) => (
+                            <option key={k} value={k}>
+                              {CATEGORY_META[k].label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block text-[10px] font-medium text-white/70">
+                        Tipe
+                        <select
+                          value={n.type}
+                          onChange={(e) =>
+                            onUpdate(n.id, {
+                              type: e.target.value as 'income' | 'expense',
+                            })
+                          }
+                          className="mt-1 w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-1.5 text-xs text-white focus:outline-none"
+                        >
+                          <option value="expense">Pengeluaran</option>
+                          <option value="income">Pemasukan</option>
+                        </select>
+                      </label>
+                    </div>
+                    {accounts.length > 0 && (
+                      <label className="block text-[10px] font-medium text-white/70">
+                        Akun
+                        <select
+                          value={n.accountId}
+                          onChange={(e) => onUpdate(n.id, { accountId: e.target.value })}
+                          className="mt-1 w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-1.5 text-xs text-white focus:outline-none"
+                        >
+                          <option value="">Belum dipilih</option>
+                          {accounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.bank}
+                            </option>
+                          ))}
+                          {n.accountId && !accounts.some((a) => a.id === n.accountId) && (
+                            <option value={n.accountId}>Akun tersimpan</option>
+                          )}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => ruleFromCard(n)}
+                      className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-white/18 bg-white/8 px-3 text-[10px] font-semibold text-white/85 transition hover:bg-white/16"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Jadikan template judul &amp; kategori
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onRecord(n.id)}
+                    className="flex-1 rounded-xl px-3 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
+                    style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
+                  >
+                    Catat {n.type === 'income' ? '+' : '−'}
+                    {formatRupiah(n.amount)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDismiss(n.id)}
+                    className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-medium text-white/75 hover:bg-white/18"
+                  >
+                    Abaikan
+                  </button>
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-white/80">{n.text}</p>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onRecord(n.id)}
-                  className="flex-1 rounded-xl px-3 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110"
-                  style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
-                >
-                  Catat {n.type === 'income' ? '+' : '−'}
-                  {formatRupiah(n.amount)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDismiss(n.id)}
-                  className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-medium text-white/75 hover:bg-white/18"
-                >
-                  Abaikan
-                </button>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
+
+        {/* Configurable title & category templates */}
+        <div className="rounded-2xl border border-white/10 bg-white/5">
+          <button
+            type="button"
+            onClick={() => setShowRules((v) => !v)}
+            aria-expanded={showRules}
+            className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left"
+          >
+            <span>
+              <span className="block text-xs font-semibold text-white">
+                Template judul &amp; kategori
+              </span>
+              <span className="mt-0.5 block text-[10px] text-white/55">
+                {notificationRules.length} template aktif · atur otomatis notifikasi berikutnya
+              </span>
+            </span>
+            {showRules ? (
+              <ChevronUp className="h-4 w-4 shrink-0 text-white/70" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 text-white/70" />
+            )}
+          </button>
+
+          {showRules && (
+            <div className="space-y-3 border-t border-white/10 px-3.5 pb-3.5 pt-3">
+              {notificationRules.length === 0 ? (
+                <p className="text-[11px] text-white/60">
+                  Belum ada template. Tambahkan aturan agar judul dan kategori notifikasi terisi
+                  otomatis.
+                </p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {notificationRules.map((r) => (
+                    <div key={r.id} className="flex items-start justify-between gap-2 py-2.5">
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] font-semibold text-white">{r.name}</p>
+                        <p className="mt-0.5 text-[10px] leading-relaxed text-white/60">
+                          {appLabelForPackage(r.app)} · {CATEGORY_META[r.category]?.label ?? r.category}{' '}
+                          ·{' '}
+                          {r.type === 'auto'
+                            ? 'tipe otomatis'
+                            : r.type === 'income'
+                              ? 'pemasukan'
+                              : 'pengeluaran'}
+                        </p>
+                        <p className="mt-0.5 break-words text-[10px] text-white/55">
+                          Judul: {r.title}
+                          {r.keyword.trim() ? ` · Kata kunci: ${r.keyword}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => startEditRule(r)}
+                          aria-label={`Ubah template ${r.name}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/10 hover:text-white"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRule(r.id)}
+                          aria-label={`Hapus template ${r.name}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/10 hover:text-rose-200"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!ruleFormOpen ? (
+                <button
+                  type="button"
+                  onClick={openNewRule}
+                  className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Template
+                </button>
+              ) : (
+                <form
+                  onSubmit={handleRuleSubmit}
+                  noValidate
+                  className="space-y-2 rounded-xl border border-white/12 bg-white/5 p-2.5"
+                >
+                  <p className="text-[11px] font-semibold text-white">
+                    {ruleEditingId ? 'Ubah Template' : 'Template Baru'}
+                  </p>
+                  <input
+                    type="text"
+                    placeholder="Nama template"
+                    value={ruleName}
+                    onChange={(e) => {
+                      setRuleName(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Paket / aplikasi (mis. com.bca atau *)"
+                      value={ruleApp}
+                      onChange={(e) => {
+                        setRuleApp(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Kata kunci (opsional)"
+                      value={ruleKeyword}
+                      onChange={(e) => setRuleKeyword(e.target.value)}
+                      className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Judul transaksi (pakai {app} / {title})"
+                    value={ruleTitle}
+                    onChange={(e) => {
+                      setRuleTitle(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    className="w-full rounded-lg border border-white/18 bg-white/10 px-2.5 py-2 text-xs text-white placeholder-white/45 focus:outline-none"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={ruleCategory}
+                      onChange={(e) => setRuleCategory(e.target.value as CategoryKey)}
+                      className="w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-2 text-xs text-white focus:outline-none"
+                    >
+                      {categoryOptions.map((k) => (
+                        <option key={k} value={k}>
+                          {CATEGORY_META[k].label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={ruleType}
+                      onChange={(e) =>
+                        setRuleType(e.target.value as NotificationRule['type'])
+                      }
+                      className="w-full rounded-lg border border-white/18 bg-slate-900/90 px-2 py-2 text-xs text-white focus:outline-none"
+                    >
+                      <option value="auto">Tipe otomatis</option>
+                      <option value="expense">Pengeluaran</option>
+                      <option value="income">Pemasukan</option>
+                    </select>
+                  </div>
+                  {formError && (
+                    <p
+                      role="alert"
+                      className={`rounded-lg border px-2.5 py-2 text-[10px] font-medium ${
+                        isLight
+                          ? 'border-rose-500/40 bg-rose-50/95 text-rose-800'
+                          : 'border-rose-400/30 bg-rose-500/15 text-rose-200'
+                      }`}
+                    >
+                      {formError}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      className="min-h-[36px] flex-1 rounded-xl px-3 text-xs font-semibold text-slate-950 transition hover:brightness-110"
+                      style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
+                    >
+                      {ruleEditingId ? 'Perbarui Template' : 'Simpan Template'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetRuleForm();
+                        setRuleFormOpen(false);
+                      }}
+                      className="min-h-[36px] rounded-xl border border-white/18 bg-white/8 px-3 text-xs font-medium text-white/75 hover:bg-white/16"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </GlassSheet>
   );

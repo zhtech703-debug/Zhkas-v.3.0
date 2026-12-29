@@ -17,6 +17,7 @@ import {
   CloudSettings,
   DebtItem,
   NotificationCandidate,
+  NotificationRule,
   PosTemplate,
   SubscriptionItem,
   TransactionItem,
@@ -526,6 +527,7 @@ export interface BackupState {
   templates: PosTemplate[];
   subscriptions: SubscriptionItem[];
   notifications: NotificationCandidate[];
+  notificationRules: NotificationRule[];
   blockedOtp: number;
   budgets: Record<BudgetCategoryKey, number>;
   profile: UserProfile;
@@ -544,6 +546,7 @@ export function buildBackup(state: BackupState): Record<string, unknown> {
     templates: state.templates,
     subscriptions: state.subscriptions,
     notifications: state.notifications,
+    notificationRules: state.notificationRules,
     blockedOtp: state.blockedOtp,
     budgets: state.budgets,
     profile: state.profile,

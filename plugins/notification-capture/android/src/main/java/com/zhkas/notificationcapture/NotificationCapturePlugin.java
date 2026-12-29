@@ -37,6 +37,17 @@ public class NotificationCapturePlugin extends Plugin {
     public void setCaptureEnabled(PluginCall call) {
         boolean value = call.getBoolean("enabled", false);
         prefs().edit().putBoolean(ZhkasNotificationListener.KEY_ENABLED, value).apply();
+        if (value) {
+            try {
+                ZhkasNotificationListener.requestScan();
+            } catch (Throwable ignored) {
+            }
+            try {
+                ComponentName cn = new ComponentName(getContext(), ZhkasNotificationListener.class);
+                ZhkasNotificationListener.requestRebind(cn);
+            } catch (Throwable ignored) {
+            }
+        }
         JSObject ret = new JSObject();
         ret.put("captureEnabled", value);
         ret.put("enabled", isListenerEnabled(getContext()));
