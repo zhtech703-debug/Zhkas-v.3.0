@@ -2465,13 +2465,16 @@ export function NotificationInboxSheet({
           <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-white">Deteksi Otomatis</p>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-white/60">
-                  Baca notifikasi bank & e-wallet untuk mencatat transaksi lebih cepat.
+                <div className="flex items-center gap-2">
+                  <span className="flex h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                  <p className="text-xs font-semibold text-white">Deteksi Otomatis Notifikasi</p>
+                </div>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-white/70">
+                  Pantau notifikasi bank &amp; e-wallet di latar belakang secara aman dan lokal.
                 </p>
                 <p
-                  className={`mt-1 text-[11px] font-semibold ${
-                    status.captureEnabled && status.enabled ? 'text-emerald-200' : 'text-amber-200/90'
+                  className={`mt-1.5 text-[11.5px] font-medium ${
+                    status.captureEnabled && status.enabled ? 'text-emerald-300' : 'text-amber-300'
                   }`}
                 >
                   {statusHint}
@@ -2483,15 +2486,15 @@ export function NotificationInboxSheet({
                 aria-checked={status.captureEnabled}
                 aria-label="Deteksi otomatis notifikasi"
                 onClick={() => void handleToggle(!status.captureEnabled)}
-                className={`relative h-7 w-12 shrink-0 rounded-full border transition-colors ${
+                className={`relative h-8 w-14 shrink-0 rounded-full border transition-all shadow-inner ${
                   status.captureEnabled
-                    ? 'border-emerald-400/50 bg-emerald-500/70'
-                    : 'border-white/20 bg-white/15'
+                    ? 'border-emerald-400/60 bg-emerald-500/85'
+                    : 'border-white/20 bg-white/12'
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                    status.captureEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-md transition-transform ${
+                    status.captureEnabled ? 'translate-x-[26px]' : 'translate-x-0.5'
                   }`}
                 />
               </button>
