@@ -2288,6 +2288,7 @@ export function NotificationInboxSheet({
   onAddRule,
   onUpdateRule,
   onDeleteRule,
+  initialShowRules = false,
 }: {
   notifications: NotificationCandidate[];
   notificationRules: NotificationRule[];
@@ -2306,6 +2307,7 @@ export function NotificationInboxSheet({
   onAddRule: (rule: Omit<NotificationRule, 'id'>) => void;
   onUpdateRule: (id: string, patch: Partial<Omit<NotificationRule, 'id'>>) => void;
   onDeleteRule: (id: string) => void;
+  initialShowRules?: boolean;
 }) {
   const isLight = useThemeMode() === 'light';
   const [status, setStatus] = useState<{
@@ -2315,7 +2317,7 @@ export function NotificationInboxSheet({
   } | null>(null);
   const [checking, setChecking] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [showRules, setShowRules] = useState(false);
+  const [showRules, setShowRules] = useState(initialShowRules);
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [ruleEditingId, setRuleEditingId] = useState<string | null>(null);
   const [ruleName, setRuleName] = useState('');
@@ -2325,6 +2327,15 @@ export function NotificationInboxSheet({
   const [ruleCategory, setRuleCategory] = useState<CategoryKey>('lainnya');
   const [ruleType, setRuleType] = useState<NotificationRule['type']>('auto');
   const [formError, setFormError] = useState<string | null>(null);
+  const rulesRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!initialShowRules) return;
+    const t = window.setTimeout(() => {
+      rulesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [initialShowRules]);
 
   const categoryOptionsFor = (type: NotificationRule['type'] | 'income' | 'expense'): CategoryKey[] => {
     if (type === 'income') return ['pemasukan'];
@@ -2671,7 +2682,7 @@ export function NotificationInboxSheet({
                       className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Simpan sebagai template judul &amp; kategori
+                      Buat aturan judul &amp; kategori otomatis
                     </button>
                   </div>
                 )}
@@ -2699,8 +2710,8 @@ export function NotificationInboxSheet({
           })
         )}
 
-        {/* Configurable title & category templates */}
-        <div className="rounded-2xl border border-white/10 bg-white/5">
+        {/* Aturan judul & kategori otomatis */}
+        <div ref={rulesRef} className="rounded-2xl border border-white/10 bg-white/5">
           <button
             type="button"
             onClick={() => setShowRules((v) => !v)}
@@ -2709,10 +2720,10 @@ export function NotificationInboxSheet({
           >
             <span>
               <span className="block text-xs font-semibold text-white">
-                Template notifikasi
+                Atur Judul &amp; Kategori Otomatis
               </span>
               <span className="mt-0.5 block text-[11px] text-white/60">
-                {notificationRules.length} template aktif · isi judul &amp; kategori otomatis
+                {notificationRules.length} aturan aktif · isi judul &amp; kategori notifikasi
               </span>
             </span>
             {showRules ? (
@@ -2726,7 +2737,7 @@ export function NotificationInboxSheet({
             <div className="space-y-3 border-t border-white/10 px-3.5 pb-3.5 pt-3">
               {notificationRules.length === 0 ? (
                 <p className="text-[11.5px] leading-relaxed text-white/65">
-                  Belum ada template. Tambahkan aturan agar judul dan kategori notifikasi terisi
+                  Belum ada aturan. Tambahkan aturan agar judul dan kategori notifikasi terisi
                   otomatis.
                 </p>
               ) : (
@@ -2753,7 +2764,7 @@ export function NotificationInboxSheet({
                         <button
                           type="button"
                           onClick={() => startEditRule(r)}
-                          aria-label={`Ubah template ${r.name}`}
+                          aria-label={`Ubah aturan ${r.name}`}
                           className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/6 text-white/70 transition hover:bg-white/14 hover:text-white"
                         >
                           <Pencil className="h-4 w-4" />
@@ -2761,7 +2772,7 @@ export function NotificationInboxSheet({
                         <button
                           type="button"
                           onClick={() => onDeleteRule(r.id)}
-                          aria-label={`Hapus template ${r.name}`}
+                          aria-label={`Hapus aturan ${r.name}`}
                           className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/6 text-white/70 transition hover:bg-rose-500/20 hover:text-rose-200"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -2779,7 +2790,7 @@ export function NotificationInboxSheet({
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/8 text-xs font-semibold text-white/85 transition hover:bg-white/16"
                 >
                   <Plus className="h-4 w-4" />
-                  Tambah Template Notifikasi
+                  Tambah Aturan Judul &amp; Kategori
                 </button>
               ) : (
                 <form
@@ -2788,10 +2799,10 @@ export function NotificationInboxSheet({
                   className="space-y-2 rounded-xl border border-white/12 bg-white/5 p-2.5"
                 >
                   <p className="text-[11px] font-semibold text-white">
-                    {ruleEditingId ? 'Ubah Template' : 'Template Baru'}
+                    {ruleEditingId ? 'Ubah Aturan' : 'Aturan Baru'}
                   </p>
                   <label className="block text-[11px] font-medium text-white/70">
-                    Nama template
+                    Nama aturan
                     <input
                       type="text"
                       placeholder="Misal: Pembayaran QRIS"
@@ -2892,7 +2903,7 @@ export function NotificationInboxSheet({
                       className="min-h-[44px] flex-1 rounded-xl px-3 text-xs font-semibold text-slate-950 transition hover:brightness-110"
                       style={{ backgroundColor: 'var(--zh-accent, #7DD3FC)' }}
                     >
-                      {ruleEditingId ? 'Perbarui Template' : 'Simpan Template'}
+                      {ruleEditingId ? 'Perbarui Aturan' : 'Simpan Aturan'}
                     </button>
                     <button
                       type="button"

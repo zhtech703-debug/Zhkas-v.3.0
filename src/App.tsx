@@ -263,6 +263,7 @@ export default function App() {
     | 'scan'
     | 'budget'
     | 'notifications'
+    | 'notificationRules'
     | 'subscriptions'
     | 'templates'
     | 'addAccount'
@@ -899,6 +900,7 @@ export default function App() {
                 onSelectAccount={handleSelectAccountFilter}
                 onOpenAddAccount={() => setActiveSheet('addAccount')}
                 onOpenNotifications={() => setActiveSheet('notifications')}
+                onOpenNotificationRules={() => setActiveSheet('notificationRules')}
                 onOpenSubscriptions={() => setActiveSheet('subscriptions')}
                 onOpenTemplates={() => setActiveSheet('templates')}
                 onOpenCloud={() => setActiveSheet('cloud')}
@@ -1231,7 +1233,7 @@ export default function App() {
         />
       )}
 
-      {activeSheet === 'notifications' && (
+      {(activeSheet === 'notifications' || activeSheet === 'notificationRules') && (
         <NotificationInboxSheet
           notifications={store.notifications}
           notificationRules={store.notificationRules}
@@ -1242,7 +1244,7 @@ export default function App() {
           onClose={() => setActiveSheet(null)}
           onRecord={(id) => {
             store.recordNotificationAsTx(id);
-            showToast('Notifikasi dicatat menjadi transaksi');
+            showToast('Transaksi dari notifikasi dicatat');
           }}
           onDismiss={(id) => {
             store.dismissNotification(id);
@@ -1250,18 +1252,19 @@ export default function App() {
           }}
           onUpdate={store.updateNotification}
           onLoadPending={store.loadPendingNotifications}
-          onAddRule={(rule) => {
-            store.addNotificationRule(rule);
-            showToast('Template notifikasi disimpan');
+          onAddRule={(r) => {
+            store.addNotificationRule(r);
+            showToast('Aturan otomatis disimpan');
           }}
-          onUpdateRule={(id, patch) => {
-            store.updateNotificationRule(id, patch);
-            showToast('Template notifikasi diperbarui');
+          onUpdateRule={(id, p) => {
+            store.updateNotificationRule(id, p);
+            showToast('Aturan otomatis diperbarui');
           }}
           onDeleteRule={(id) => {
             store.deleteNotificationRule(id);
-            showToast('Template notifikasi dihapus');
+            showToast('Aturan otomatis dihapus');
           }}
+          initialShowRules={activeSheet === 'notificationRules'}
         />
       )}
 

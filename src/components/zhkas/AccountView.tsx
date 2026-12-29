@@ -27,6 +27,7 @@ interface AccountViewProps {
   cardDesign: CardDesign;
   isCompact?: boolean;
   notificationCount: number;
+  notificationRulesCount: number;
   blockedOtp: number;
   templates: PosTemplate[];
   subscriptions: SubscriptionItem[];
@@ -38,6 +39,7 @@ interface AccountViewProps {
   onSelectAccount: (accountId: string) => void;
   onOpenAddAccount: () => void;
   onOpenNotifications: () => void;
+  onOpenNotificationRules: () => void;
   onOpenSubscriptions: () => void;
   onOpenTemplates: () => void;
   onOpenCloud: () => void;
@@ -53,6 +55,7 @@ export function AccountView({
   cardDesign,
   isCompact = false,
   notificationCount,
+  notificationRulesCount,
   blockedOtp,
   templates,
   subscriptions,
@@ -64,6 +67,7 @@ export function AccountView({
   onSelectAccount,
   onOpenAddAccount,
   onOpenNotifications,
+  onOpenNotificationRules,
   onOpenSubscriptions,
   onOpenTemplates,
   onOpenCloud,
@@ -89,6 +93,16 @@ export function AccountView({
       badge: notificationCount > 0 ? String(notificationCount) : undefined,
       color: 'text-white',
       onClick: onOpenNotifications,
+    },
+    {
+      icon: Tag,
+      title: 'Atur Judul & Kategori',
+      sub:
+        notificationRulesCount > 0
+          ? `${notificationRulesCount} aturan otomatis notifikasi`
+          : 'Buat aturan judul & kategori untuk notifikasi transaksi',
+      color: 'text-sky-300',
+      onClick: onOpenNotificationRules,
     },
     {
       icon: Repeat,
