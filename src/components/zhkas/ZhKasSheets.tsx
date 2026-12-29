@@ -181,36 +181,37 @@ function GlassSheet({
           themeMode={themeMode}
           radius={30}
           interactive={false}
-          allowOverflow
-          className="max-h-[90vh] overflow-y-auto rounded-b-none p-5 text-white no-scrollbar sm:rounded-b-[30px]"
+          className="rounded-b-none text-white sm:rounded-b-[30px]"
         >
-          {/* Drag-to-dismiss handle + header */}
-          <div
-            onPointerDown={handleStart}
-            onPointerMove={handleMove}
-            onPointerUp={handleEnd}
-            onPointerCancel={handleEnd}
-            className="cursor-grab touch-none select-none active:cursor-grabbing"
-          >
-            <div className="mb-2 flex justify-center">
-              <div className="h-1 w-10 rounded-full bg-white/30" />
-            </div>
-            <div className="mb-4 flex items-start justify-between gap-2 border-b border-white/10 pb-3.5">
-              <div>
-                <h2 className="font-display text-lg font-bold tracking-tight">{title}</h2>
-                {subtitle && <p className="mt-0.5 text-[11px] text-white/65">{subtitle}</p>}
+          <div className="no-scrollbar max-h-[90vh] overflow-y-auto overscroll-contain p-5">
+            {/* Drag-to-dismiss handle + header */}
+            <div
+              onPointerDown={handleStart}
+              onPointerMove={handleMove}
+              onPointerUp={handleEnd}
+              onPointerCancel={handleEnd}
+              className="cursor-grab touch-none select-none active:cursor-grabbing"
+            >
+              <div className="mb-2 flex justify-center">
+                <div className="h-1 w-10 rounded-full bg-white/30" />
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Tutup"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/10 text-white transition hover:bg-white/20"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="mb-4 flex items-start justify-between gap-2 border-b border-white/10 pb-3.5">
+                <div>
+                  <h2 className="font-display text-lg font-bold tracking-tight">{title}</h2>
+                  {subtitle && <p className="mt-0.5 text-[11px] text-white/65">{subtitle}</p>}
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Tutup"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/10 text-white transition hover:bg-white/20"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
+            {children}
           </div>
-          {children}
         </LiquidGlassSurface>
       </div>
     </div>
