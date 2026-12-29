@@ -114,7 +114,7 @@ export function TemplateStrip({
           <button
             type="button"
             onClick={openSave}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/18 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-white/18 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
           >
             <Plus className="h-3.5 w-3.5" />
             Simpan isian sebagai template
@@ -167,7 +167,7 @@ export function TemplateStrip({
               type="button"
               onClick={handleUpdate}
               aria-label={`Perbarui template ${active.name} dari isian`}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 text-[10.5px] font-semibold text-white/85 transition hover:bg-white/16"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-3 text-[11px] font-semibold text-white/85 transition hover:bg-white/16"
             >
               <Pencil className="h-3 w-3" />
               Perbarui dari isian
@@ -179,7 +179,7 @@ export function TemplateStrip({
                 onPick(null);
               }}
               aria-label={`Hapus template ${active.name}`}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 text-[10.5px] font-semibold text-rose-200 transition hover:bg-rose-500/20"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-3 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/20"
             >
               <Trash2 className="h-3 w-3" />
               Hapus

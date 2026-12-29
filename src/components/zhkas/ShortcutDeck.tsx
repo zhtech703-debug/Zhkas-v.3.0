@@ -80,7 +80,7 @@ export function ShortcutDeck({
             <p className="font-display text-sm font-bold tabular-nums leading-none">
               {remainingPct}%
             </p>
-            <p className="mt-1 text-[10px] font-medium text-white/70">sisa budget</p>
+            <p className="mt-1 text-[11px] font-medium text-white/75">sisa budget</p>
           </div>
 
           <div
@@ -140,7 +140,7 @@ export function ShortcutDeck({
               onClick={onScanReceipt}
               aria-label="Scan struk"
               title="Scan Struk"
-              className="flex h-8 flex-1 items-center justify-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 text-[10.5px] font-semibold text-white hover:bg-white/20"
+              className="flex h-10 flex-1 items-center justify-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/20"
             >
               <Camera className="h-3.5 w-3.5 shrink-0" />
               {!isCompact && <span className="hidden sm:inline">Scan</span>}
@@ -150,7 +150,7 @@ export function ShortcutDeck({
               onClick={onVoiceEntry}
               aria-label="Catat suara"
               title="Catat Suara"
-              className="flex h-8 flex-1 items-center justify-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 text-[10.5px] font-semibold text-white hover:bg-white/20"
+              className="flex h-10 flex-1 items-center justify-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/20"
             >
               <Mic className="h-3.5 w-3.5 shrink-0" />
               {!isCompact && <span className="hidden sm:inline">Suara</span>}

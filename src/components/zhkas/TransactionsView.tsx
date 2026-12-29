@@ -266,7 +266,7 @@ export function TransactionsView({
                   type="button"
                   aria-label="Bulan sebelumnya"
                   onClick={() => shiftMonth(-1)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-white/75 hover:bg-white/15"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 hover:bg-white/15"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -277,7 +277,7 @@ export function TransactionsView({
                   type="button"
                   aria-label="Bulan berikutnya"
                   onClick={() => shiftMonth(1)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-white/75 hover:bg-white/15"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 hover:bg-white/15"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>
